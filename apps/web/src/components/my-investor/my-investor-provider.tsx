@@ -6,13 +6,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured, missingPublicSupabaseEnvNames } from '@/lib/supabase/config';
-import { accountFlightApplies, captureAccountFlight } from '@/lib/my-investor/account-upload';
+import { accountFlightApplies, authSessionRejected, captureAccountFlight } from '@/lib/my-investor/account-upload';
 import { ACCOUNT_PLAN_RELEASE_COOKIE } from '@/lib/my-investor/account-plan-release-cookie';
 import {
   applyExternalAuthStorageEvent,
@@ -21,15 +22,22 @@ import {
   handleInvestorAuthIdentity,
   releasedAccountMatchesActive,
 } from '@/lib/my-investor/account-tab';
+import { activeAccountPartition, isOpaqueAccountId } from '@/lib/my-investor/device-partition';
 import {
   identityCheckFinished,
   markIdentityCheckFinished,
   markIdentityCheckPending,
 } from '@/lib/my-investor/plan-owner';
+import {
+  resetUiAfterAccountDeletion,
+  resetUiAfterUnauthorizedWorkspace,
+  type InvestorSessionNotice,
+} from '@/lib/my-investor/session-recovery';
 import { getMyInvestorStorageMode, registerMyInvestorCloudPush } from '@/lib/my-investor/storage';
 import {
   cancelMyInvestorCloudPush,
   pullMyInvestorWorkspace,
+  registerMyInvestorAuthRejected,
   scheduleMyInvestorCloudPush,
   type SyncPullResult,
 } from '@/lib/my-investor/sync';
@@ -38,6 +46,7 @@ export type WorkspaceStorageInfo = {
   mode: 'guest' | 'signed_in';
   syncStatus: 'idle' | 'syncing' | 'synced' | 'local_only' | 'error';
   lastPull?: SyncPullResult;
+  setupMissing?: boolean;
 };
 
 type MyInvestorContextValue = {
@@ -46,7 +55,9 @@ type MyInvestorContextValue = {
   configured: boolean;
   missingEnv: string[];
   workspaceStorage: WorkspaceStorageInfo;
+  sessionNotice: InvestorSessionNotice | null;
   signOutLocal: () => Promise<void>;
+  completeAccountDeletion: (accountId: string) => Promise<void>;
 };
 
 const MyInvestorContext = createContext<MyInvestorContextValue | null>(null);
@@ -56,14 +67,34 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [configured] = useState(() => isSupabaseConfigured());
   const [missingEnv] = useState(() => missingPublicSupabaseEnvNames());
+  const [sessionNotice, setSessionNotice] = useState<InvestorSessionNotice | null>(null);
   const [workspaceStorage, setWorkspaceStorage] = useState<WorkspaceStorageInfo>({
     mode: 'guest',
     syncStatus: 'local_only',
   });
+  const sessionRejected = useRef(false);
 
   if (typeof window !== 'undefined' && configured && !identityCheckFinished()) {
     markIdentityCheckPending();
   }
+
+  const dropToGuest = useCallback((notice: InvestorSessionNotice | null) => {
+    sessionRejected.current = notice === 'session_revoked';
+    setUser(null);
+    setLoading(false);
+    setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
+    if (notice) setSessionNotice(notice);
+  }, []);
+
+  const recoverUnauthorized = useCallback(
+    async (accountId: string | null | undefined) => {
+      const supabase = createBrowserSupabaseClient();
+      await supabase?.auth.signOut();
+      resetUiAfterUnauthorizedWorkspace(accountId ?? activeAccountPartition());
+      dropToGuest('session_revoked');
+    },
+    [dropToGuest],
+  );
 
   useEffect(() => {
     registerMyInvestorCloudPush((userId, state) => {
@@ -72,10 +103,17 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
         ...prev,
         mode: 'signed_in',
         syncStatus: prev.syncStatus === 'error' ? 'error' : 'synced',
+        setupMissing: false,
       }));
     });
-    return () => registerMyInvestorCloudPush(null);
-  }, []);
+    registerMyInvestorAuthRejected((userId) => {
+      void recoverUnauthorized(userId);
+    });
+    return () => {
+      registerMyInvestorCloudPush(null);
+      registerMyInvestorAuthRejected(null);
+    };
+  }, [recoverUnauthorized]);
 
   useEffect(() => {
     const supabase = createBrowserSupabaseClient();
@@ -98,21 +136,37 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (!mounted) return;
-      setWorkspaceStorage({ mode: identity.mode, syncStatus: 'syncing' });
+      setWorkspaceStorage({ mode: identity.mode, syncStatus: 'syncing', setupMissing: false });
       void pullMyInvestorWorkspace(nextUser.id).then((result) => {
         if (!mounted || !accountFlightApplies(flight)) return;
+        if (result === 'unauthorized') {
+          void recoverUnauthorized(nextUser.id);
+          return;
+        }
         setWorkspaceStorage({
           mode: getMyInvestorStorageMode(),
-          syncStatus: result === 'error' ? 'error' : result === 'skipped' ? 'local_only' : 'synced',
+          syncStatus:
+            result === 'error'
+              ? 'error'
+              : result === 'skipped' || result === 'setup_missing'
+                ? 'local_only'
+                : 'synced',
           lastPull: result,
+          setupMissing: result === 'setup_missing',
         });
       });
     }
 
     const flightAtLoad = captureAccountFlight();
-    supabase.auth.getUser().then(({ data }: { data: { user: User | null } }) => {
+    void supabase.auth.getUser().then(async ({ data, error }: { data: { user: User | null }; error: { status?: number; message?: string; code?: string } | null }) => {
       if (!mounted || !accountFlightApplies(flightAtLoad)) return;
+      if (authSessionRejected(error)) {
+        const sessionUser = (await supabase.auth.getSession()).data.session?.user ?? null;
+        await recoverUnauthorized(sessionUser?.id ?? activeAccountPartition());
+        return;
+      }
       const next = data.user ?? null;
+      if (next) sessionRejected.current = false;
       setUser(next);
       setLoading(false);
       applyIdentity(next);
@@ -121,7 +175,9 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event: AuthChangeEvent, session: Session | null) => {
+      if (sessionRejected.current && session?.user) return;
       const nextUser = session?.user ?? null;
+      if (nextUser) sessionRejected.current = false;
       setUser(nextUser);
       setLoading(false);
       applyIdentity(nextUser);
@@ -131,7 +187,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [recoverUnauthorized]);
 
   useEffect(() => {
     function hideReleasedPartition() {
@@ -170,10 +226,25 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     const supabase = createBrowserSupabaseClient();
     await supabase?.auth.signOut();
     if (!accountFlightApplies(flight)) return;
+    sessionRejected.current = false;
     setUser(null);
     handleInvestorAuthIdentity(null);
     setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
   }, []);
+
+  const completeAccountDeletion = useCallback(
+    async (accountId: string) => {
+      const supabase = createBrowserSupabaseClient();
+      await supabase?.auth.signOut();
+      if (isOpaqueAccountId(accountId)) {
+        resetUiAfterAccountDeletion(accountId);
+      } else {
+        handleInvestorAuthIdentity(null);
+      }
+      dropToGuest('account_deleted');
+    },
+    [dropToGuest],
+  );
 
   const value = useMemo<MyInvestorContextValue>(
     () => ({
@@ -182,9 +253,20 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       configured,
       missingEnv,
       workspaceStorage,
+      sessionNotice,
       signOutLocal,
+      completeAccountDeletion,
     }),
-    [user, loading, configured, missingEnv, workspaceStorage, signOutLocal],
+    [
+      user,
+      loading,
+      configured,
+      missingEnv,
+      workspaceStorage,
+      sessionNotice,
+      signOutLocal,
+      completeAccountDeletion,
+    ],
   );
 
   return <MyInvestorContext.Provider value={value}>{children}</MyInvestorContext.Provider>;

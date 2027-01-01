@@ -11,7 +11,6 @@ import {
   presentInvestorAccountActivity,
   type ActivityMetric,
 } from '@/lib/my-investor/account-activity';
-import { rememberReleasedAccount, releaseAccountPartition } from '@/lib/my-investor/account-tab';
 import { isOpaqueAccountId } from '@/lib/my-investor/device-partition';
 import {
   accountWorkspaceDeleted,
@@ -26,7 +25,7 @@ import {
 import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
 
 export function AccountControls() {
-  const { user } = useMyInvestor();
+  const { user, completeAccountDeletion } = useMyInvestor();
   const accountId = isOpaqueAccountId(user?.id) ? user.id : null;
   const [armed, setArmed] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -75,11 +74,9 @@ export function AccountControls() {
         setArmed(false);
         return;
       }
-      rememberReleasedAccount(accountId);
-      releaseAccountPartition(accountId);
       setArmed(false);
-      setMessage('This account and its research were deleted.');
       setMetrics(presentInvestorAccountActivity(null));
+      await completeAccountDeletion(accountId);
     } catch {
       setMessage('This account was not deleted.');
       setArmed(false);

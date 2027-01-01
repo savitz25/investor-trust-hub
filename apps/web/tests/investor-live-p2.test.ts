@@ -1,0 +1,262 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
+
+import {
+  AUTH_LINK_INVALID_MESSAGE,
+  investorAuthLinkFailed,
+  investorAuthLinkFailedMessage,
+  stripInvestorAuthParams,
+} from '@/lib/my-investor/auth-error';
+import { cloudAuthRejected } from '@/lib/my-investor/account-upload';
+import { handleInvestorAuthIdentity } from '@/lib/my-investor/account-tab';
+import { accountSavedFirmsKey } from '@/lib/my-investor/device-partition';
+import { markIdentityCheckFinished } from '@/lib/my-investor/plan-owner';
+import { clearPendingWrites } from '@/lib/my-investor/pending-writes';
+import {
+  ACCOUNT_SAVE_NOTE,
+  DEVICE_SAVE_NOTE,
+  WORKSPACE_TABLE_MISSING_COPY,
+  profileSaveNote,
+  workspaceSyncStatusCopy,
+} from '@/lib/my-investor/save-copy';
+import {
+  ACCOUNT_DELETED_CONFIRMATION,
+  SESSION_REVOKED_EXPLANATION,
+  resetUiAfterAccountDeletion,
+  resetUiAfterUnauthorizedWorkspace,
+} from '@/lib/my-investor/session-recovery';
+import { listSavedFirms, saveFirm, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
+import {
+  pullMyInvestorWorkspace,
+  pushMyInvestorWorkspace,
+  registerMyInvestorAuthRejected,
+  resetMyInvestorCloudPushGate,
+} from '@/lib/my-investor/sync';
+import { SAVED_FIRMS_GUEST_KEY, SAVED_FIRMS_OWNER_KEY } from '@/lib/my-investor/types';
+import { MY_TRUSTHUB_INVITE_TITLE } from '@/lib/my-investor/account-presentation';
+import { FIRM_A, FIRM_B, installAccountMemory } from './account-memory';
+
+const ACCOUNT_A = '11111111-1111-4111-8111-111111111111';
+const SRC = join(__dirname, '..', 'src');
+const source = (path: string) => readFileSync(join(SRC, path), 'utf8');
+
+const pullState = {
+  error: null as null | { message?: string; code?: string; status?: number },
+};
+
+const pushState = {
+  error: null as null | 'Sign in required' | 'upsert_failed',
+};
+
+vi.mock('@/lib/supabase/client', () => ({
+  createBrowserSupabaseClient: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: null,
+            error: pullState.error,
+          }),
+        }),
+      }),
+    }),
+  }),
+}));
+
+vi.mock('@/actions/account', () => ({
+  upsertInvestorWorkspaceAction: async () => {
+    if (pushState.error) return { ok: false, error: pushState.error };
+    return { ok: true, generation: 0 };
+  },
+}));
+
+function walk(dir: string, files: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) walk(path, files);
+    else if (/\.(ts|tsx)$/.test(name)) files.push(path);
+  }
+  return files;
+}
+
+function reset() {
+  installAccountMemory();
+  localStorage.clear();
+  sessionStorage.clear();
+  clearPendingWrites();
+  setMyInvestorStorageIdentity(null);
+  markIdentityCheckFinished();
+  resetMyInvestorCloudPushGate();
+  pullState.error = null;
+  pushState.error = null;
+  registerMyInvestorAuthRejected(null);
+}
+
+beforeEach(reset);
+afterEach(() => {
+  registerMyInvestorAuthRejected(null);
+  resetMyInvestorCloudPushGate();
+});
+
+describe('JQA 001/002 auth error params', () => {
+  it('maps auth=error, otp_expired, and hash error fields to the expired-link message', () => {
+    expect(investorAuthLinkFailed('?auth=error', '')).toBe(true);
+    expect(investorAuthLinkFailed('', '#error=access_denied&error_code=otp_expired')).toBe(true);
+    expect(
+      investorAuthLinkFailed(
+        '?error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired',
+        '',
+      ),
+    ).toBe(true);
+    expect(investorAuthLinkFailedMessage('?auth=error', '')).toBe(AUTH_LINK_INVALID_MESSAGE);
+    expect(investorAuthLinkFailed('?auth=success', '')).toBe(false);
+    expect(investorAuthLinkFailed('', '')).toBe(false);
+  });
+
+  it('clears auth error params from the query and hash and keeps other params', () => {
+    expect(
+      stripInvestorAuthParams(
+        'https://www.investortrusthub.com/my-investor-trust-hub?auth=error&mth_return=https%3A%2F%2Fwww.asktrusthub.com%2Fmy',
+      ),
+    ).toBe('/my-investor-trust-hub?mth_return=https%3A%2F%2Fwww.asktrusthub.com%2Fmy');
+    expect(
+      stripInvestorAuthParams(
+        'https://www.investortrusthub.com/my-investor-trust-hub#error=access_denied&error_code=otp_expired&error_description=expired',
+      ),
+    ).toBe('/my-investor-trust-hub');
+  });
+
+  it('the My Investor page shows the message and a control to send a new link', () => {
+    const hq = source('components/my-investor/guest-investor-hq.tsx');
+    expect(hq).toContain('AUTH_LINK_INVALID_MESSAGE');
+    expect(hq).toContain('role="alert"');
+    expect(hq).toContain('Send a new sign-in link');
+    expect(hq).toContain('stripInvestorAuthParams');
+    expect(hq).toContain('investorAuthLinkFailed');
+  });
+});
+
+describe('JQA 003 post-delete state reset', () => {
+  it('clears the signed-in cache, drops to guest, and keeps guest research', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    localStorage.removeItem(SAVED_FIRMS_OWNER_KEY);
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    saveFirm(FIRM_A);
+    expect(listSavedFirms().map((row) => row.slug)).toContain(FIRM_A.slug);
+
+    const next = resetUiAfterAccountDeletion(ACCOUNT_A);
+    expect(next).toEqual({
+      user: null,
+      mode: 'guest',
+      syncStatus: 'local_only',
+      notice: 'account_deleted',
+    });
+    expect(ACCOUNT_DELETED_CONFIRMATION).toBe('Your account was deleted.');
+    expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_A))).toBeNull();
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+  });
+
+  it('account delete resets auth UI immediately instead of waiting for reload', () => {
+    const controls = source('components/my-investor/account-controls.tsx');
+    const provider = source('components/my-investor/my-investor-provider.tsx');
+    const hq = source('components/my-investor/guest-investor-hq.tsx');
+    expect(controls).toContain('completeAccountDeletion');
+    expect(provider).toContain('completeAccountDeletion');
+    expect(provider).toContain("dropToGuest('account_deleted')");
+    expect(hq).toContain('investorSessionNoticeMessage');
+    expect(hq).toContain('sessionNotice');
+  });
+});
+
+describe('JQA 004 unauthorized workspace clears signed-in cache', () => {
+  it('detects 401/403 and user-not-found as auth rejection', () => {
+    expect(cloudAuthRejected({ status: 401, message: 'JWT expired' })).toBe(true);
+    expect(cloudAuthRejected({ status: 403, message: 'User from sub claim in JWT does not exist' })).toBe(
+      true,
+    );
+    expect(cloudAuthRejected({ code: 'PGRST301', message: 'JWT expired' })).toBe(true);
+    expect(cloudAuthRejected({ code: 'PGRST205', message: 'Could not find the table' })).toBe(false);
+  });
+
+  it('a 403 workspace load returns unauthorized and clears only that account cache', async () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    localStorage.removeItem(SAVED_FIRMS_OWNER_KEY);
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    saveFirm(FIRM_A);
+    pullState.error = {
+      status: 403,
+      message: 'User from sub claim in JWT does not exist',
+    };
+    const rejected: string[] = [];
+    registerMyInvestorAuthRejected((userId) => {
+      rejected.push(userId);
+    });
+
+    const result = await pullMyInvestorWorkspace(ACCOUNT_A);
+    expect(result).toBe('unauthorized');
+    expect(rejected).toEqual([ACCOUNT_A]);
+
+    const next = resetUiAfterUnauthorizedWorkspace(ACCOUNT_A);
+    expect(next.notice).toBe('session_revoked');
+    expect(SESSION_REVOKED_EXPLANATION).toMatch(/no longer available/);
+    expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_A))).toBeNull();
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+  });
+
+  it('a save that returns Sign in required is unauthorized', async () => {
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    saveFirm(FIRM_A);
+    pushState.error = 'Sign in required';
+    const rejected: string[] = [];
+    registerMyInvestorAuthRejected((userId) => {
+      rejected.push(userId);
+    });
+    expect(await pushMyInvestorWorkspace(ACCOUNT_A)).toBe('unauthorized');
+    expect(rejected).toEqual([ACCOUNT_A]);
+  });
+});
+
+describe('JQA 005 synced-state copy', () => {
+  it('does not show missing-table copy when sync status is synced', () => {
+    expect(workspaceSyncStatusCopy({ syncStatus: 'synced', setupMissing: true })).toBe(
+      'Sync status: synced.',
+    );
+    expect(workspaceSyncStatusCopy({ syncStatus: 'synced' })).not.toContain(
+      WORKSPACE_TABLE_MISSING_COPY,
+    );
+    expect(workspaceSyncStatusCopy({ syncStatus: 'local_only' })).toBe('Sync status: local_only.');
+    expect(workspaceSyncStatusCopy({ syncStatus: 'local_only', setupMissing: true })).toContain(
+      WORKSPACE_TABLE_MISSING_COPY,
+    );
+  });
+
+  it('the workspace page uses the gated sync copy', () => {
+    const hq = source('components/my-investor/guest-investor-hq.tsx');
+    expect(hq).toContain('workspaceSyncStatusCopy');
+    expect(hq).not.toContain('workspace table is missing');
+  });
+});
+
+describe('JQA 007 signed-in save copy and invitation-only removal', () => {
+  it('says Saved to your account only when signed in and synced', () => {
+    expect(profileSaveNote({ signedIn: true, syncStatus: 'synced' })).toBe(ACCOUNT_SAVE_NOTE);
+    expect(profileSaveNote({ signedIn: true, syncStatus: 'error' })).toBe(DEVICE_SAVE_NOTE);
+    expect(profileSaveNote({ signedIn: false, syncStatus: 'local_only' })).toBe(DEVICE_SAVE_NOTE);
+    expect(ACCOUNT_SAVE_NOTE).toBe('Saved to your account.');
+  });
+
+  it('does not keep invitation-only copy anywhere in the web app source', () => {
+    expect(MY_TRUSTHUB_INVITE_TITLE).toBe('Create an account with your email.');
+    const hits = walk(SRC).filter((file) => /invitation-only/i.test(readFileSync(file, 'utf8')));
+    expect(hits).toEqual([]);
+    expect(source('components/my-investor/save-firm-button.tsx')).toContain('profileSaveNote');
+    expect(source('components/my-investor/guest-investor-hq.tsx')).toContain('profileSaveNote');
+  });
+});

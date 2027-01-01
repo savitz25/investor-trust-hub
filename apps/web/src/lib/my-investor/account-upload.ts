@@ -54,6 +54,25 @@ export function cloudDeleteRejected(
   return error.code === 'P0001' || /workspace_deleted/i.test(error.message || '');
 }
 
+/** Workspace load/save or getUser failed because the account is gone or not authorized. */
+export function cloudAuthRejected(
+  error: { message?: string; code?: string; status?: number } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.status === 401 || error.status === 403) return true;
+  if (error.code === 'PGRST301' || error.code === '401' || error.code === '403') return true;
+  const message = error.message || '';
+  return /jwt|not authorized|unauthorized|user from sub claim|invalid claim|session.*expired|user not found/i.test(
+    message,
+  );
+}
+
+export function authSessionRejected(
+  error: { message?: string; code?: string; status?: number } | null | undefined,
+): boolean {
+  return cloudAuthRejected(error);
+}
+
 /** Unlabelled device research is never uploaded. Guest research is claimed locally first. */
 export function workspaceEligibleForCloud(owner: unknown, accountId: string): boolean {
   return isOpaqueAccountId(accountId) && owner === accountId;
