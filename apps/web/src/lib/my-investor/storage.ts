@@ -44,6 +44,7 @@ import {
 } from '@/lib/my-investor/session-storage';
 import {
   SAVED_FIRMS_GUEST_KEY,
+  SAVED_FIRMS_OWNER_KEY,
   SAVED_MAX,
   accountUpdatedAtKey,
   isSavedFirmRow,
@@ -76,6 +77,23 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,159}$/;
 let activeUserId: string | null = null;
 
 let cloudPushHandler: ((userId: string, state: MyInvestorState) => void) | null = null;
+
+/** Guest claim stays off until getUser confirms the session. */
+let guestClaimHeld = false;
+
+export const GUEST_CLAIM_BACKUP_KEY = 'ith:my-investor:guest-claim-backup:v1';
+
+export function holdGuestClaimUntilVerified(): void {
+  guestClaimHeld = true;
+}
+
+export function allowGuestClaimAfterVerification(): void {
+  guestClaimHeld = false;
+}
+
+export function guestClaimIsHeld(): boolean {
+  return guestClaimHeld;
+}
 
 export function registerMyInvestorCloudPush(
   handler: ((userId: string, state: MyInvestorState) => void) | null,
@@ -180,10 +198,52 @@ export function flushPendingAccountWrites(accountId: string | null): void {
  * The account copy is written first. The guest key is removed only after that write succeeds.
  * An unlabelled blob stays on the guest key and is not copied.
  */
-function claimGuestWorkspace(accountId: string): boolean {
+function backupGuestResearch(guest: MyInvestorState): void {
+  if (!isBrowser()) return;
+  try {
+    localStorage.setItem(GUEST_CLAIM_BACKUP_KEY, JSON.stringify(guest));
+  } catch {
+    // The guest key remains the source of truth until the claim write succeeds.
+  }
+}
+
+/** Put guest-labelled research back if a claim happened before the session was verified. */
+export function restoreGuestResearchFromClaimBackup(): boolean {
   if (!isBrowser()) return false;
+  try {
+    const raw = localStorage.getItem(GUEST_CLAIM_BACKUP_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as MyInvestorState;
+    const rows = parseSavedFirms(JSON.stringify(parsed.savedFirms ?? []));
+    if (rows.length > 0) writeGuestSavedFirms(rows);
+    if (parsed.owner === 'guest') {
+      try {
+        localStorage.setItem(SAVED_FIRMS_OWNER_KEY, 'guest');
+      } catch {
+        // Guest rows are restored even if the owner label cannot be rewritten.
+      }
+    }
+    localStorage.removeItem(GUEST_CLAIM_BACKUP_KEY);
+    return rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function discardGuestClaimBackup(): void {
+  if (!isBrowser()) return;
+  try {
+    localStorage.removeItem(GUEST_CLAIM_BACKUP_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function claimGuestWorkspace(accountId: string): boolean {
+  if (!isBrowser() || guestClaimHeld) return false;
   const guest = readPersistedGuestState();
   if (guest.owner !== 'guest' || isMyInvestorStateEmpty(guest)) return false;
+  backupGuestResearch(guest);
   const fingerprint = workspaceFingerprint(guest);
   if (importAttemptCompleted(accountId, fingerprint)) {
     removeGuestResearch();

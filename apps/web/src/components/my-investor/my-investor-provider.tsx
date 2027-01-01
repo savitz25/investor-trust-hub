@@ -13,7 +13,12 @@ import {
 import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { isSupabaseConfigured, missingPublicSupabaseEnvNames } from '@/lib/supabase/config';
-import { accountFlightApplies, authSessionRejected, captureAccountFlight } from '@/lib/my-investor/account-upload';
+import {
+  accountFlightApplies,
+  authSessionEnded,
+  authSessionRejected,
+  captureAccountFlight,
+} from '@/lib/my-investor/account-upload';
 import { ACCOUNT_PLAN_RELEASE_COOKIE } from '@/lib/my-investor/account-plan-release-cookie';
 import {
   applyExternalAuthStorageEvent,
@@ -29,11 +34,20 @@ import {
   markIdentityCheckPending,
 } from '@/lib/my-investor/plan-owner';
 import {
+  clearSessionEndedCookie,
   resetUiAfterAccountDeletion,
+  resetUiAfterExpiredSession,
   resetUiAfterUnauthorizedWorkspace,
+  sessionEndedCookiePresent,
   type InvestorSessionNotice,
 } from '@/lib/my-investor/session-recovery';
-import { getMyInvestorStorageMode, registerMyInvestorCloudPush } from '@/lib/my-investor/storage';
+import {
+  allowGuestClaimAfterVerification,
+  discardGuestClaimBackup,
+  getMyInvestorStorageMode,
+  holdGuestClaimUntilVerified,
+  registerMyInvestorCloudPush,
+} from '@/lib/my-investor/storage';
 import {
   cancelMyInvestorCloudPush,
   pullMyInvestorWorkspace,
@@ -73,6 +87,9 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     syncStatus: 'local_only',
   });
   const sessionRejected = useRef(false);
+  const sessionVerified = useRef(false);
+  const deliberateSignOut = useRef(false);
+  const hadAuthenticatedSession = useRef(false);
 
   if (typeof window !== 'undefined' && configured && !identityCheckFinished()) {
     markIdentityCheckPending();
@@ -91,6 +108,14 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       const supabase = createBrowserSupabaseClient();
       await supabase?.auth.signOut();
       resetUiAfterUnauthorizedWorkspace(accountId ?? activeAccountPartition());
+      dropToGuest('session_revoked');
+    },
+    [dropToGuest],
+  );
+
+  const recoverExpiredSession = useCallback(
+    (accountId: string | null | undefined) => {
+      resetUiAfterExpiredSession(accountId ?? activeAccountPartition());
       dropToGuest('session_revoked');
     },
     [dropToGuest],
@@ -126,6 +151,11 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
 
     let mounted = true;
     markIdentityCheckPending();
+    holdGuestClaimUntilVerified();
+    if (sessionEndedCookiePresent(document.cookie)) {
+      document.cookie = clearSessionEndedCookie();
+      recoverExpiredSession(activeAccountPartition());
+    }
 
     function applyIdentity(nextUser: User | null) {
       const identity = handleInvestorAuthIdentity(nextUser?.id ?? null);
@@ -160,24 +190,52 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     const flightAtLoad = captureAccountFlight();
     void supabase.auth.getUser().then(async ({ data, error }: { data: { user: User | null }; error: { status?: number; message?: string; code?: string } | null }) => {
       if (!mounted || !accountFlightApplies(flightAtLoad)) return;
-      if (authSessionRejected(error)) {
+      if (authSessionRejected(error) || authSessionEnded(error)) {
         const sessionUser = (await supabase.auth.getSession()).data.session?.user ?? null;
         await recoverUnauthorized(sessionUser?.id ?? activeAccountPartition());
         return;
       }
       const next = data.user ?? null;
-      if (next) sessionRejected.current = false;
+      if (next) {
+        sessionRejected.current = false;
+        sessionVerified.current = true;
+        hadAuthenticatedSession.current = true;
+        allowGuestClaimAfterVerification();
+      } else if (hadAuthenticatedSession.current || activeAccountPartition()) {
+        recoverExpiredSession(activeAccountPartition());
+        return;
+      }
       setUser(next);
       setLoading(false);
       applyIdentity(next);
+      if (next) discardGuestClaimBackup();
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event: AuthChangeEvent, session: Session | null) => {
+    } = supabase.auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
+      if (!sessionVerified.current) {
+        if (!session?.user && (event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED')) {
+          if (!deliberateSignOut.current && (hadAuthenticatedSession.current || sessionEndedCookiePresent(document.cookie))) {
+            recoverExpiredSession(activeAccountPartition());
+          }
+        }
+        return;
+      }
       if (sessionRejected.current && session?.user) return;
       const nextUser = session?.user ?? null;
-      if (nextUser) sessionRejected.current = false;
+      if (!nextUser) {
+        if (!deliberateSignOut.current && hadAuthenticatedSession.current) {
+          recoverExpiredSession(activeAccountPartition());
+          return;
+        }
+        setUser(null);
+        setLoading(false);
+        applyIdentity(null);
+        return;
+      }
+      sessionRejected.current = false;
+      hadAuthenticatedSession.current = true;
       setUser(nextUser);
       setLoading(false);
       applyIdentity(nextUser);
@@ -187,7 +245,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [recoverUnauthorized]);
+  }, [recoverExpiredSession, recoverUnauthorized]);
 
   useEffect(() => {
     function hideReleasedPartition() {
@@ -223,10 +281,12 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
   const signOutLocal = useCallback(async () => {
     const flight = captureAccountFlight();
     cancelMyInvestorCloudPush();
+    deliberateSignOut.current = true;
     const supabase = createBrowserSupabaseClient();
     await supabase?.auth.signOut();
     if (!accountFlightApplies(flight)) return;
     sessionRejected.current = false;
+    hadAuthenticatedSession.current = false;
     setUser(null);
     handleInvestorAuthIdentity(null);
     setWorkspaceStorage({ mode: 'guest', syncStatus: 'local_only' });
@@ -234,6 +294,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
 
   const completeAccountDeletion = useCallback(
     async (accountId: string) => {
+      deliberateSignOut.current = true;
       const supabase = createBrowserSupabaseClient();
       await supabase?.auth.signOut();
       if (isOpaqueAccountId(accountId)) {

@@ -41,6 +41,13 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     },
   });
 
-  await supabase.auth.getUser();
+  const { data, error } = await supabase.auth.getUser();
+  if (!data.user || error) {
+    response.cookies.set('ith-session-ended', '1', {
+      path: '/',
+      maxAge: 120,
+      sameSite: 'lax',
+    });
+  }
   return response;
 }

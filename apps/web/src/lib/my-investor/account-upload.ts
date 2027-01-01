@@ -73,6 +73,15 @@ export function authSessionRejected(
   return cloudAuthRejected(error);
 }
 
+/** Token expiry, refresh failure, or a rejected user lookup ends the session. */
+export function authSessionEnded(
+  error: { message?: string; code?: string; status?: number } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (authSessionRejected(error)) return true;
+  return /refresh|expired|session|token/i.test(error.message || '');
+}
+
 /** Unlabelled device research is never uploaded. Guest research is claimed locally first. */
 export function workspaceEligibleForCloud(owner: unknown, accountId: string): boolean {
   return isOpaqueAccountId(accountId) && owner === accountId;

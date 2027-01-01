@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
-import { sanitizePostLoginPath } from '@/lib/my-investor/auth-constants';
+import { investorAuthErrorUrl, resolveSiteOrigin, sanitizePostLoginPath } from '@/lib/my-investor/auth-constants';
 import { parseSavedFirms } from '@/lib/my-investor/types';
 import { replaceStateFromRemote, setMyInvestorStorageIdentity, listSavedFirms } from '@/lib/my-investor/storage';
 import { handleInvestorAuthIdentity } from '@/lib/my-investor/account-tab';
@@ -16,6 +16,22 @@ describe('auth path sanitizer', () => {
     expect(sanitizePostLoginPath('/firms/..//evil.com')).toBe('/my-investor-trust-hub');
     expect(sanitizePostLoginPath('//evil.com')).toBe('/my-investor-trust-hub');
     expect(sanitizePostLoginPath('/my-investor-trust-hub')).toBe('/my-investor-trust-hub');
+  });
+
+  it('keeps a failed preview callback on the preview origin', () => {
+    const request = new Request('https://investor-trust-hub-kwbyk8f3v-savitz25-s-projects.vercel.app/auth/callback', {
+      headers: {
+        host: 'investor-trust-hub-kwbyk8f3v-savitz25-s-projects.vercel.app',
+        'x-forwarded-host': 'investor-trust-hub-kwbyk8f3v-savitz25-s-projects.vercel.app',
+        'x-forwarded-proto': 'https',
+      },
+    });
+    expect(resolveSiteOrigin(request)).toBe(
+      'https://investor-trust-hub-kwbyk8f3v-savitz25-s-projects.vercel.app',
+    );
+    expect(investorAuthErrorUrl('/my-investor-trust-hub', resolveSiteOrigin(request))).toBe(
+      'https://investor-trust-hub-kwbyk8f3v-savitz25-s-projects.vercel.app/my-investor-trust-hub?auth=error',
+    );
   });
 });
 

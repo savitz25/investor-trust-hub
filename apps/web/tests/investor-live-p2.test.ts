@@ -24,11 +24,21 @@ import {
 } from '@/lib/my-investor/save-copy';
 import {
   ACCOUNT_DELETED_CONFIRMATION,
+  SESSION_ENDED_COOKIE,
   SESSION_REVOKED_EXPLANATION,
+  investorSessionNoticeMessage,
   resetUiAfterAccountDeletion,
+  resetUiAfterExpiredSession,
   resetUiAfterUnauthorizedWorkspace,
+  sessionEndedCookiePresent,
 } from '@/lib/my-investor/session-recovery';
-import { listSavedFirms, saveFirm, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
+import {
+  allowGuestClaimAfterVerification,
+  holdGuestClaimUntilVerified,
+  listSavedFirms,
+  saveFirm,
+  setMyInvestorStorageIdentity,
+} from '@/lib/my-investor/storage';
 import {
   pullMyInvestorWorkspace,
   pushMyInvestorWorkspace,
@@ -40,6 +50,7 @@ import { MY_TRUSTHUB_INVITE_TITLE } from '@/lib/my-investor/account-presentation
 import { FIRM_A, FIRM_B, installAccountMemory } from './account-memory';
 
 const ACCOUNT_A = '11111111-1111-4111-8111-111111111111';
+const ACCOUNT_B = '22222222-2222-4222-8222-222222222222';
 const SRC = join(__dirname, '..', 'src');
 const source = (path: string) => readFileSync(join(SRC, path), 'utf8');
 
@@ -88,6 +99,7 @@ function reset() {
   sessionStorage.clear();
   clearPendingWrites();
   setMyInvestorStorageIdentity(null);
+  allowGuestClaimAfterVerification();
   markIdentityCheckFinished();
   resetMyInvestorCloudPushGate();
   pullState.error = null;
@@ -205,7 +217,9 @@ describe('JQA 004 unauthorized workspace clears signed-in cache', () => {
 
     const next = resetUiAfterUnauthorizedWorkspace(ACCOUNT_A);
     expect(next.notice).toBe('session_revoked');
-    expect(SESSION_REVOKED_EXPLANATION).toMatch(/no longer available/);
+    expect(SESSION_REVOKED_EXPLANATION).toBe(
+      "You've been signed out. Your guest research on this device is kept.",
+    );
     expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_A))).toBeNull();
     expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
     expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
@@ -221,6 +235,61 @@ describe('JQA 004 unauthorized workspace clears signed-in cache', () => {
     });
     expect(await pushMyInvestorWorkspace(ACCOUNT_A)).toBe('unauthorized');
     expect(rejected).toEqual([ACCOUNT_A]);
+  });
+
+  it('a rejected session keeps a normal guest-labelled save and shows the signed-out message', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    expect(localStorage.getItem(SAVED_FIRMS_OWNER_KEY)).toBe('guest');
+    holdGuestClaimUntilVerified();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
+
+    const next = resetUiAfterUnauthorizedWorkspace(ACCOUNT_A);
+    expect(next.notice).toBe('session_revoked');
+    expect(investorSessionNoticeMessage(next.notice)).toBe(SESSION_REVOKED_EXPLANATION);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+    expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_A))).toBeNull();
+  });
+
+  it('an expired session keeps the guest save and shows the signed-out message', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    expect(sessionEndedCookiePresent(`${SESSION_ENDED_COOKIE}=1`)).toBe(true);
+    const next = resetUiAfterExpiredSession(ACCOUNT_A);
+    expect(investorSessionNoticeMessage(next.notice)).toBe(SESSION_REVOKED_EXPLANATION);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+  });
+
+  it('clears only the rejected user cache and leaves another account cache untouched', () => {
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    saveFirm(FIRM_A);
+    handleInvestorAuthIdentity(ACCOUNT_B);
+    saveFirm(FIRM_B);
+    handleInvestorAuthIdentity(null);
+    saveFirm({
+      slug: 'sec-crd-160241',
+      name: 'Guest Research Firm',
+      crd: '160241',
+      kind: 'official_firm',
+    });
+
+    resetUiAfterUnauthorizedWorkspace(ACCOUNT_A);
+    expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_A))).toBeNull();
+    expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_B)) ?? '').toContain(FIRM_B.slug);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain('sec-crd-160241');
+  });
+
+  it('restores guest research if a claim happened before the session was rejected', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY)).toBeNull();
+    resetUiAfterUnauthorizedWorkspace(ACCOUNT_A);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').toContain(FIRM_B.slug);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
   });
 });
 
