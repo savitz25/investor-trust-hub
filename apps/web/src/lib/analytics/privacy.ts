@@ -100,20 +100,8 @@ export const SENSITIVE_QUERY_KEYS = [
   'utm_term',
 ] as const;
 
-/** Structured filters and campaign ids. Kept even when the value contains spaces. */
-const STRUCTURED_QUERY_KEYS = new Set([
-  'page',
-  'state',
-  'firmtype',
-  'raum',
-  'compensation',
-  'sort',
-  'broaden',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_content',
-]);
+/** Campaign ids that may remain on analytics URLs. Exact names only. */
+const ALLOWED_CAMPAIGN_QUERY_KEYS = new Set(['utm_source', 'utm_medium', 'utm_campaign']);
 
 /** Substring match on the parameter name so variants (authError, id_token) are covered. */
 const SENSITIVE_QUERY_KEY_PATTERN =
@@ -129,18 +117,26 @@ export function isSensitiveQueryKey(key: string): boolean {
     decoded = key;
   }
   const lower = decoded.trim().toLowerCase();
-  if (STRUCTURED_QUERY_KEYS.has(lower)) return false;
   if ((SENSITIVE_QUERY_KEYS as readonly string[]).includes(lower)) return true;
   return SENSITIVE_QUERY_KEY_PATTERN.test(lower);
 }
 
 /** Values that are sentences, addresses, or other unbounded text rather than a short code. */
-export function isFreeTextQueryValue(value: string, key?: string): boolean {
-  if (key && STRUCTURED_QUERY_KEYS.has(key.trim().toLowerCase())) return false;
+export function isFreeTextQueryValue(value: string): boolean {
   const decoded = value.replace(/\+/g, ' ');
   if (/\s/.test(decoded)) return true;
   if (decoded.includes('@')) return true;
   return decoded.length > FREE_TEXT_VALUE_MAX;
+}
+
+/** Campaign values must decode cleanly and stay a short token with no spaces or addresses. */
+export function campaignQueryValueIsSafe(value: string): boolean {
+  const decoded = decodeAnalyticsPart(value);
+  if (decoded == null) return false;
+  if (/\s/.test(decoded) || decoded.includes('@')) return false;
+  if (decoded.length > FREE_TEXT_VALUE_MAX) return false;
+  if (queryValueIsUnsafe(value)) return false;
+  return true;
 }
 
 export const FORBIDDEN_EVENT_KEYS = [
@@ -207,6 +203,13 @@ const PAGE_URL_PROPERTY_KEYS = [
   '$prev_pageview_url',
 ] as const;
 
+const PATHNAME_PROPERTY_KEYS = [
+  '$pathname',
+  '$prev_pageview_pathname',
+  '$initial_pathname',
+  '$session_entry_pathname',
+] as const;
+
 const AUTOCAPTURE_URL_KEYS = [
   '$external_click_url',
   '$el_href',
@@ -218,17 +221,26 @@ const AUTOCAPTURE_URL_KEYS = [
 
 const URL_BASE = 'https://www.investortrusthub.com';
 
+function keepAllowedCampaignParams(url: URL): void {
+  const kept = new URLSearchParams();
+  const seen = new Set<string>();
+  for (const key of [...url.searchParams.keys()]) {
+    if (!ALLOWED_CAMPAIGN_QUERY_KEYS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    const values = url.searchParams.getAll(key);
+    if (values.length !== 1) continue;
+    const value = values[0];
+    if (value == null || !campaignQueryValueIsSafe(value)) continue;
+    kept.set(key, value);
+  }
+  url.search = kept.toString();
+}
+
 export function sanitizeAnalyticsUrl(raw: string | undefined | null): string | undefined {
   if (!raw) return undefined;
   try {
     const url = new URL(raw, URL_BASE);
-    for (const key of [...url.searchParams.keys()]) {
-      const values = url.searchParams.getAll(key);
-      if (isSensitiveQueryKey(key) || values.some((value) => isFreeTextQueryValue(value, key))) {
-        url.searchParams.delete(key);
-      }
-    }
-    if (url.searchParams.get('compression') === 'base64') url.searchParams.delete('compression');
+    keepAllowedCampaignParams(url);
     url.hash = '';
     url.username = '';
     url.password = '';
@@ -238,29 +250,26 @@ export function sanitizeAnalyticsUrl(raw: string | undefined | null): string | u
   }
 }
 
-/** `$pathname` is usually a path. If a query string was copied onto it, strip free text there too. */
+/** `$pathname` is a path. Query strings and hashes are removed entirely. */
 export function sanitizeAnalyticsPathname(raw: string | undefined | null): string {
+  return sanitizePathname(raw);
+}
+
+/** `$pathname` is a path. A query string or hash copied onto it is stripped. */
+export function sanitizePathname(raw: string | undefined | null): string {
   if (!raw) return '/';
   const trimmed = raw.trim();
   if (!trimmed) return '/';
-  const absolute =
-    trimmed.startsWith('http://') || trimmed.startsWith('https://')
-      ? trimmed
-      : `${URL_BASE}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
-  const sanitized = sanitizeAnalyticsUrl(absolute);
-  if (!sanitized) return trimmed.split('#')[0]?.split('?')[0] || '/';
   try {
-    const url = new URL(sanitized);
-    return `${url.pathname}${url.search}` || '/';
+    const absolute =
+      trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : `${URL_BASE}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`;
+    const url = new URL(absolute);
+    return url.pathname || '/';
   } catch {
     return trimmed.split('#')[0]?.split('?')[0] || '/';
   }
-}
-
-/** `$pathname` is a path. A query string copied onto it is stripped, not kept as the path. */
-export function sanitizePathname(raw: string | undefined | null): string {
-  const cleaned = sanitizeAnalyticsPathname(raw);
-  return cleaned.split('?')[0] || '/';
 }
 
 export function searchRouteTitle(path: string): string | undefined {
@@ -509,6 +518,21 @@ export function stripElementsChainText(chain: string): string {
   return chain.replace(ELEMENTS_CHAIN_TEXT_PATTERN, '');
 }
 
+/** Drop query strings and hashes from URLs recorded in `$elements_chain`. */
+export function stripElementsChainUrls(chain: string): string {
+  const withoutAttrQueries = chain.replace(
+    /((?:attr__)?(?:href|src|action|formaction)=)"([^"]*)"/gi,
+    (_match, prefix: string, value: string) => {
+      const cut = value.search(/[?#]/);
+      return `${prefix}"${cut === -1 ? value : value.slice(0, cut)}"`;
+    },
+  );
+  return withoutAttrQueries.replace(/https?:\/\/[^\s"';]+/gi, (url) => {
+    const cut = url.search(/[?#]/);
+    return cut === -1 ? url : url.slice(0, cut);
+  });
+}
+
 /** Same selector as session_recording.maskTextSelector. Kept in sync by privacy.test.ts. */
 export const REPLAY_MASK_TEXT_SELECTOR = '*';
 
@@ -699,7 +723,7 @@ function stripAutocaptureText(properties: Record<string, unknown>): void {
   scrubPrivateElementAttributes(properties);
   delete properties.$el_text;
   if (typeof properties.$elements_chain === 'string') {
-    properties.$elements_chain = stripElementsChainText(properties.$elements_chain);
+    properties.$elements_chain = stripElementsChainUrls(stripElementsChainText(properties.$elements_chain));
   }
   if (Array.isArray(properties.$elements)) {
     for (const element of properties.$elements) {
@@ -714,8 +738,8 @@ function sanitizeUrlProperties(target: Record<string, unknown>): void {
   for (const key of PAGE_URL_PROPERTY_KEYS) {
     if (typeof target[key] === 'string') target[key] = sanitizeAnalyticsUrl(target[key] as string);
   }
-  if (typeof target.$pathname === 'string') {
-    target.$pathname = sanitizeAnalyticsPathname(target.$pathname as string);
+  for (const key of PATHNAME_PROPERTY_KEYS) {
+    if (typeof target[key] === 'string') target[key] = sanitizePathname(target[key] as string);
   }
 }
 
@@ -942,7 +966,7 @@ export function sanitizeCaptureResult<
     if (event.properties) sanitizePageviewProperties(event.properties);
   } catch {
     if (event.properties) {
-      for (const key of [...PAGE_URL_PROPERTY_KEYS, '$pathname']) {
+      for (const key of [...PAGE_URL_PROPERTY_KEYS, ...PATHNAME_PROPERTY_KEYS]) {
         delete event.properties[key];
       }
     }
@@ -965,7 +989,7 @@ function sanitizeAutocaptureUrls(properties: Record<string, unknown>): void {
     }
   }
   if (typeof properties.$elements_chain === 'string') {
-    properties.$elements_chain = redactSensitiveParamsInText(properties.$elements_chain);
+    properties.$elements_chain = stripElementsChainUrls(properties.$elements_chain);
   }
   if (typeof properties.$input_value === 'string') delete properties.$input_value;
   if (Array.isArray(properties.$elements)) {
@@ -1064,13 +1088,15 @@ export function hardenAnalyticsUrl(sanitized: string | undefined): string | unde
   }
   const path = kept.join('/') || '/';
   url.pathname = path.startsWith('/') ? path : `/${path}`;
+  keepAllowedCampaignParams(url);
   for (const key of [...url.searchParams.keys()]) {
     const decodedKey = decodeAnalyticsPart(key);
     const values = url.searchParams.getAll(key);
     if (
       decodedKey == null ||
+      !ALLOWED_CAMPAIGN_QUERY_KEYS.has(decodedKey) ||
       isSensitiveAnalyticsPropertyKey(decodedKey) ||
-      values.some((value) => queryValueIsUnsafe(value))
+      values.some((value) => queryValueIsUnsafe(value) || !campaignQueryValueIsSafe(value))
     ) {
       url.searchParams.delete(key);
     }
@@ -1203,6 +1229,14 @@ function sanitizeOutboundValue(
         continue;
       }
       if ((where === 'person' || !childKey.startsWith('$')) && isSensitiveAnalyticsPropertyKey(childKey)) continue;
+      if (childKey === '$elements_chain' && typeof child === 'string') {
+        out[childKey] = stripElementsChainUrls(stripElementsChainText(child));
+        continue;
+      }
+      if ((PATHNAME_PROPERTY_KEYS as readonly string[]).includes(childKey) && typeof child === 'string') {
+        out[childKey] = sanitizePathname(child);
+        continue;
+      }
       let nextWhere: 'root' | 'event' | 'props' | 'person' | 'other' = where === 'person' ? 'person' : 'other';
       if (childKey === 'batch' || childKey === 'events') nextWhere = 'root';
       else if (childKey === 'properties') nextWhere = 'props';

@@ -40,6 +40,7 @@ export const POSTHOG_INIT_CONFIG = {
   // deprecated option names false so $$heatmap never records full URLs.
   capture_heatmaps: false,
   enable_heatmaps: false,
+  save_campaign_params: false,
   session_recording: {
     maskAllInputs: true,
     maskInputOptions: {

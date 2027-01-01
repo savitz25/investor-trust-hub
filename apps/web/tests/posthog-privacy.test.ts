@@ -23,6 +23,7 @@ import {
   sanitizeCaptureResult,
   sanitizeHeatmapData,
   sanitizePathname,
+  stripElementsChainUrls,
   stripElementsChainText,
   stripForbiddenProperties,
   stripHeatmapUrlKey,
@@ -33,15 +34,18 @@ import { TRUSTHUB_HUB } from '@/lib/analytics/trusthub-events';
 import { pageviewDedupeKey, syncPosthogIdentity } from '@/lib/analytics/trusthub';
 
 describe('analytics URL sanitizer', () => {
-  it('strips q and other free-text query params while keeping structured filters', () => {
+  it('strips every query param except safe utm_source, utm_medium, and utm_campaign', () => {
     const url = sanitizeAnalyticsUrl(
       'https://www.investortrusthub.com/ask?q=who%20should%20I%20hire&state=FL&page=2&utm_source=preview&identity=Secret%20Firm&raum=Under%20%2425M',
     );
-    expect(url).toBe('https://www.investortrusthub.com/ask?state=FL&page=2&utm_source=preview&raum=Under+%2425M');
+    expect(url).toBe('https://www.investortrusthub.com/ask?utm_source=preview');
     expect(url).not.toContain('who');
     expect(url).not.toContain('Secret');
     expect(url).not.toContain('identity=');
     expect(url).not.toContain('q=');
+    expect(url).not.toContain('state=');
+    expect(url).not.toContain('page=');
+    expect(url).not.toContain('raum=');
   });
 
   it('strips credential and phrase params from relative and absolute URLs', () => {
@@ -49,7 +53,7 @@ describe('analytics URL sanitizer', () => {
     expect(auth).toBeTruthy();
     expect(auth).not.toMatch(/secret|person@|code=|email=/);
     const phrase = sanitizeAnalyticsUrl('/firms?note=find+me+an+advisor&firmType=RIA');
-    expect(phrase).toBe('https://www.investortrusthub.com/firms?firmType=RIA');
+    expect(phrase).toBe('https://www.investortrusthub.com/firms');
   });
 
   it('drops userinfo and hash fragments', () => {
@@ -83,8 +87,8 @@ describe('analytics URL sanitizer', () => {
     });
     expect(event?.properties?.token).toBe('phc_test_token');
     expect(event?.properties?.distinct_id).toBe('anon-1');
-    expect(event?.properties?.$current_url).toBe('https://www.investortrusthub.com/ask?state=TX');
-    expect(event?.properties?.$session_entry_url).toBe('https://www.investortrusthub.com/firms?page=3');
+    expect(event?.properties?.$current_url).toBe('https://www.investortrusthub.com/ask');
+    expect(event?.properties?.$session_entry_url).toBe('https://www.investortrusthub.com/firms');
     expect(event?.properties?.$referrer).toBe('https://www.google.com/search');
     expect(event?.properties?.$pathname).toBe('/ask');
     expect(event?.properties?.$title).toBe('Ask InvestorTrustHub');
@@ -299,12 +303,14 @@ describe('autocapture and replay privacy', () => {
     expect(REPLAY_MASK_TEXT_SELECTOR).toBe('*');
     expect(POSTHOG_INIT_CONFIG.capture_heatmaps).toBe(false);
     expect(POSTHOG_INIT_CONFIG.enable_heatmaps).toBe(false);
+    expect(POSTHOG_INIT_CONFIG.save_campaign_params).toBe(false);
     const source = readFileSync(path.join(ANALYTICS_DIR, 'posthog-browser.ts'), 'utf8');
     expect(source).toMatch(/disable_session_recording:\s*false/);
     expect(source).toMatch(/maskTextSelector:\s*'\*'/);
     expect(source).toMatch(/maskAllInputs:\s*true/);
     expect(source).toMatch(/capture_heatmaps:\s*false/);
     expect(source).toMatch(/enable_heatmaps:\s*false/);
+    expect(source).toMatch(/save_campaign_params:\s*false/);
     expect(source).not.toMatch(/capture_heatmaps\s*:\s*true/);
     expect(source).not.toMatch(/enable_heatmaps\s*:\s*true/);
     expect(source).toMatch(/installAnalyticsTransportGuard/);
@@ -389,8 +395,9 @@ describe('autocapture and replay privacy', () => {
     expect(identifyJson.includes('203.0.113.10')).toBe(false);
     expect(identify?.properties?.$geoip_disable).toBe(true);
     expect(identify?.properties?.$ip).toBeUndefined();
-    expect(String(identify?.properties?.$current_url)).toMatch(/state=FL/);
+    expect(String(identify?.properties?.$current_url)).toBe('https://www.investortrusthub.com/ask');
     expect(String(identify?.properties?.$current_url).includes('q=')).toBe(false);
+    expect(String(identify?.properties?.$current_url).includes('state=')).toBe(false);
 
     const pageview = sanitizeCaptureResult(
       suppressExceptionCapture({
@@ -477,7 +484,9 @@ describe('sdk privacy 003', () => {
       const output = sanitizeAnalyticsUrl(input) || '';
       expect(output).not.toMatch(/eldercare-sensitive-query|AuthZ9x7|PwdZ9x7/);
     }
-    expect(sanitizeAnalyticsUrl('https://qa.invalid/auth/callback?code=ab&state=FL') || '').toMatch(/state=FL/);
+    expect(sanitizeAnalyticsUrl('https://qa.invalid/auth/callback?code=ab&state=FL') || '').toBe(
+      'https://qa.invalid/auth/callback',
+    );
     const body = sanitizeAnalyticsRequestBody(
       JSON.stringify({
         token: 'phc_test',
@@ -798,6 +807,119 @@ describe('live PostHog privacy', () => {
         return selector === '[data-saved-firm]' ? {} : null;
       },
     })).toBe('/firm/[masked]');
+  });
+
+  it('keeps only utm_source, utm_medium, and utm_campaign across page, person, chain, and transport', () => {
+    const dirty =
+      '/advisers?state=FL&firmtype=ria&raum=5m&page=2&utm_source=n&utm_medium=e&utm_campaign=c&utm_term=x&gclid=abc#x';
+    const absolute = `https://www.investortrusthub.com${dirty}`;
+    expect(sanitizeAnalyticsUrl(absolute)).toBe(
+      'https://www.investortrusthub.com/advisers?utm_source=n&utm_medium=e&utm_campaign=c',
+    );
+    expect(sanitizePathname(dirty)).toBe('/advisers');
+    expect(sanitizeAnalyticsUrl('https://www.investortrusthub.com/advisers?utm_source=has space')).toBe(
+      'https://www.investortrusthub.com/advisers',
+    );
+    expect(sanitizeAnalyticsUrl('https://www.investortrusthub.com/advisers?utm_medium=a@b')).toBe(
+      'https://www.investortrusthub.com/advisers',
+    );
+    expect(sanitizeAnalyticsUrl(`https://www.investortrusthub.com/advisers?utm_campaign=${'x'.repeat(81)}`)).toBe(
+      'https://www.investortrusthub.com/advisers',
+    );
+    expect(sanitizeAnalyticsUrl('https://www.investortrusthub.com/advisers?utm_source=%E0%A4%A')).toBe(
+      'https://www.investortrusthub.com/advisers',
+    );
+    expect(POSTHOG_INIT_CONFIG.save_campaign_params).toBe(false);
+
+    const event = sanitizeCaptureResult({
+      event: '$pageview',
+      properties: {
+        token: 'phc_test_token',
+        distinct_id: 'anon-1',
+        $current_url: absolute,
+        $referrer: absolute,
+        $initial_current_url: absolute,
+        $session_entry_url: absolute,
+        $entry_current_url: absolute,
+        $initial_referrer: absolute,
+        $session_entry_referrer: absolute,
+        $prev_pageview_url: absolute,
+        $pathname: dirty,
+        $prev_pageview_pathname: dirty,
+        $initial_pathname: dirty,
+        $session_entry_pathname: dirty,
+        $elements_chain: `a:attr__href="${dirty}"nth-child="1"`,
+        $set: {
+          $current_url: absolute,
+          $pathname: dirty,
+          $initial_current_url: absolute,
+        },
+        $set_once: {
+          $session_entry_url: absolute,
+          $session_entry_pathname: dirty,
+        },
+      },
+      $set: { $current_url: absolute, $pathname: dirty },
+      $set_once: { $initial_referrer: absolute, $initial_pathname: dirty },
+    });
+    const cleanUrl = 'https://www.investortrusthub.com/advisers?utm_source=n&utm_medium=e&utm_campaign=c';
+    expect(event?.properties?.$current_url).toBe(cleanUrl);
+    expect(event?.properties?.$referrer).toBe(cleanUrl);
+    expect(event?.properties?.$initial_current_url).toBe(cleanUrl);
+    expect(event?.properties?.$session_entry_url).toBe(cleanUrl);
+    expect(event?.properties?.$entry_current_url).toBe(cleanUrl);
+    expect(event?.properties?.$initial_referrer).toBe(cleanUrl);
+    expect(event?.properties?.$session_entry_referrer).toBe(cleanUrl);
+    expect(event?.properties?.$prev_pageview_url).toBe(cleanUrl);
+    expect(event?.properties?.$pathname).toBe('/advisers');
+    expect(event?.properties?.$prev_pageview_pathname).toBe('/advisers');
+    expect(event?.properties?.$initial_pathname).toBe('/advisers');
+    expect(event?.properties?.$session_entry_pathname).toBe('/advisers');
+    expect(String(event?.properties?.$elements_chain)).toBe('a:attr__href="/advisers"nth-child="1"');
+    expect(stripElementsChainUrls(`a:attr__href="${dirty}"`)).toBe('a:attr__href="/advisers"');
+    const set = event?.properties?.$set as Record<string, unknown>;
+    const once = event?.properties?.$set_once as Record<string, unknown>;
+    expect(set.$current_url).toBe(cleanUrl);
+    expect(set.$pathname).toBe('/advisers');
+    expect(once.$session_entry_url).toBe(cleanUrl);
+    expect(once.$session_entry_pathname).toBe('/advisers');
+    expect(event?.$set?.$current_url).toBe(cleanUrl);
+    expect(event?.$set?.$pathname).toBe('/advisers');
+    expect(event?.$set_once?.$initial_referrer).toBe(cleanUrl);
+    expect(event?.$set_once?.$initial_pathname).toBe('/advisers');
+    const eventJson = JSON.stringify(event);
+    expect(eventJson).not.toMatch(/state=FL|firmtype=ria|raum=5m|page=2|utm_term=x|gclid=abc|#x/);
+
+    const body = sanitizeAnalyticsRequestBody(
+      JSON.stringify({
+        api_key: 'phc_test_project',
+        batch: [
+          {
+            event: '$pageview',
+            properties: {
+              distinct_id: '11111111-1111-4111-8111-111111111111',
+              token: 'phc_test_project',
+              $current_url: absolute,
+              $pathname: dirty,
+              $elements_chain: `a:attr__href="${dirty}"nth-child="1"`,
+              $set: { $current_url: absolute, $pathname: dirty },
+              $set_once: { $session_entry_url: absolute },
+            },
+          },
+        ],
+      }),
+    );
+    expect(body).toBeTruthy();
+    expect(body).toContain('utm_source=n');
+    expect(body).toContain('utm_medium=e');
+    expect(body).toContain('utm_campaign=c');
+    expect(body).not.toMatch(/state=FL|firmtype=ria|raum=5m|page=2|utm_term=x|gclid=abc/);
+    expect(body).toContain('attr__href=\\"/advisers\\"');
+    const parsed = JSON.parse(body!) as {
+      batch: Array<{ properties: Record<string, unknown> }>;
+    };
+    expect(parsed.batch[0]?.properties.$pathname).toBe('/advisers');
+    expect(parsed.batch[0]?.properties.$elements_chain).toBe('a:attr__href="/advisers"nth-child="1"');
   });
 });
 
