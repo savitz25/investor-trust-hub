@@ -12,9 +12,9 @@ export const MY_INVESTOR_WORKSPACE_HREF = '/my-investor-trust-hub';
 /** Account authority on Ask. Return is added only for registered paths. */
 export const MY_TRUSTHUB_ACCOUNT_ENTRY_HREF = 'https://www.asktrusthub.com/my/sign-in?next=/my';
 
-export const MY_TRUSTHUB_INVITE_TITLE = 'My TrustHub accounts are invitation-only.';
+export const MY_TRUSTHUB_INVITE_TITLE = 'Create an account with your email.';
 
-export const DEVICE_SAVE_INVITE_NOTE = 'Saved on this device. My TrustHub accounts are invitation-only for now.';
+export const DEVICE_SAVE_INVITE_NOTE = 'Saved on this device.';
 
 export const PROFILE_SAVE_LABEL = '♡ Save';
 export const PROFILE_SAVED_LABEL = '♥ Saved';

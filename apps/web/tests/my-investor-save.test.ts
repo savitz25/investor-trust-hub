@@ -527,8 +527,9 @@ describe('one-account presentation and existing behaviour', () => {
   it('My TrustHub entry stays visible and Save and Watch stay separate', () => {
     expect(MY_TRUSTHUB_ACCOUNT_ENTRY_HREF).toBe('https://www.asktrusthub.com/my/sign-in?next=/my');
     expect(source('components/site-header.tsx')).toContain('MY_INVESTOR_WORKSPACE_LABEL');
-    expect(source('components/my-investor/save-firm-button.tsx')).toContain('DEVICE_SAVE_INVITE_NOTE');
+    expect(source('components/my-investor/save-firm-button.tsx')).toContain('profileSaveNote');
     expect(source('lib/my-investor/account-presentation.ts')).toContain(DEVICE_SAVE_INVITE_NOTE);
+    expect(source('lib/my-investor/account-presentation.ts')).not.toMatch(/invitation-only/i);
     expect(source('lib/my-investor/account-presentation.ts')).not.toContain('NEXT_PUBLIC_INVESTOR_MY_TRUSTHUB_ACCOUNT_ENTRY');
     const button = source('components/my-investor/save-firm-button.tsx');
     expect(button).toContain('onClick={saved ? onUnsave : onSave}');

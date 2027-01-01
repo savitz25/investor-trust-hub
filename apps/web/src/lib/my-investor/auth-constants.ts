@@ -5,16 +5,28 @@ export const AUTH_CONFIRM_PATH = '/auth/confirm';
 export const HUB_CANONICAL_ORIGIN = 'https://www.investortrusthub.com';
 const HUB_HOST_FRAGMENT = 'investortrusthub.com';
 
+function requestHostOrigin(request: Request): string | null {
+  const hostRaw = ((request.headers.get('x-forwarded-host') || request.headers.get('host') || '')
+    .split(',')[0] ?? '')
+    .trim()
+    .toLowerCase();
+  if (!hostRaw) return null;
+  const hostname = hostRaw.replace(/:\d+$/, '');
+  const previewOrLocal =
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname.endsWith('.vercel.app');
+  if (!previewOrLocal) return null;
+  const proto = ((request.headers.get('x-forwarded-proto') || (hostname === 'localhost' || hostname === '127.0.0.1' ? 'http' : 'https'))
+    .split(',')[0] ?? 'https')
+    .trim();
+  return `${proto}://${hostRaw}`.replace(/\/$/, '');
+}
+
 export function resolveSiteOrigin(request?: Request | null): string {
-  if (request && process.env.NODE_ENV === 'development') {
-    const hostRaw = ((request.headers.get('x-forwarded-host') || request.headers.get('host') || '')
-      .split(',')[0] ?? '')
-      .trim()
-      .toLowerCase();
-    if (hostRaw.startsWith('localhost') || hostRaw.startsWith('127.0.0.1')) {
-      const proto = ((request.headers.get('x-forwarded-proto') || 'http').split(',')[0] ?? 'http').trim();
-      return `${proto}://${hostRaw}`.replace(/\/$/, '');
-    }
+  if (request) {
+    const requestOrigin = requestHostOrigin(request);
+    if (requestOrigin) return requestOrigin;
   }
 
   const env = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/$/, '');

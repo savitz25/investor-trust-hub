@@ -5,10 +5,17 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   MY_INVESTOR_WORKSPACE_HREF,
   MY_INVESTOR_WORKSPACE_LABEL,
-  DEVICE_SAVE_INVITE_NOTE,
   MY_TRUSTHUB_ACCOUNT_ENTRY_HREF,
   profileSaveLabel,
 } from '@/lib/my-investor/account-presentation';
+import { useMyInvestorOptional } from '@/components/my-investor/my-investor-provider';
+import {
+  confirmedRemoveNote,
+  confirmedSaveNote,
+  profileRemoveNote,
+  profileSaveNote,
+} from '@/lib/my-investor/save-copy';
+import { waitForMyInvestorCloudWrite } from '@/lib/my-investor/sync';
 import {
   handoffForm,
   markHandoffSent,
@@ -49,11 +56,16 @@ type Props = {
  * production, so the control never reports an account Save on its own.
  */
 export function SaveFirmButton({ slug, name, crd, kind, parentHandoff = false }: Props) {
+  const investor = useMyInvestorOptional();
   const [saved, setSaved] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keepOpen, setKeepOpen] = useState(false);
   const [releaseAdmitted, setReleaseAdmitted] = useState(false);
+  const saveCopyInput = {
+    signedIn: Boolean(investor?.user),
+    syncStatus: investor?.workspaceStorage.syncStatus ?? 'local_only',
+  };
 
   const sync = useCallback(() => {
     setSaved(isFirmSaved(slug));
@@ -168,7 +180,12 @@ export function SaveFirmButton({ slug, name, crd, kind, parentHandoff = false }:
       return;
     }
     sync();
-    showNote(DEVICE_SAVE_INVITE_NOTE);
+    showNote(profileSaveNote({ signedIn: saveCopyInput.signedIn, syncStatus: 'syncing' }));
+    if (saveCopyInput.signedIn) {
+      void waitForMyInvestorCloudWrite().then((result) => {
+        showNote(confirmedSaveNote({ signedIn: true, writeConfirmed: result === 'ok' }));
+      });
+    }
     captureTrustEvent(TRUSTHUB_EVENTS.PROFILE_SAVED, {
       surface: 'firm_profile',
       success: true,
@@ -181,7 +198,12 @@ export function SaveFirmButton({ slug, name, crd, kind, parentHandoff = false }:
     setError(null);
     const result = deviceFirstProfileUnsave({ slug, crd, kind });
     sync();
-    showNote('Removed on this device.');
+    showNote(profileRemoveNote({ signedIn: saveCopyInput.signedIn, syncStatus: 'syncing' }));
+    if (saveCopyInput.signedIn) {
+      void waitForMyInvestorCloudWrite().then((write) => {
+        showNote(confirmedRemoveNote({ signedIn: true, writeConfirmed: write === 'ok' }));
+      });
+    }
     if (result.removed) {
       captureTrustEvent(TRUSTHUB_EVENTS.PROFILE_UNSAVED, {
         surface: 'firm_profile',

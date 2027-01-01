@@ -6,7 +6,12 @@
  * Last-writer-wins uses persisted account updatedAt values. Reads never stamp now.
  */
 
-import { cloudRpcAbsent, cloudTableAbsent, workspaceEligibleForCloud } from '@/lib/my-investor/account-upload';
+import {
+  cloudAuthRejected,
+  cloudRpcAbsent,
+  cloudTableAbsent,
+  workspaceEligibleForCloud,
+} from '@/lib/my-investor/account-upload';
 import { activeAccountPartition, isOpaqueAccountId } from '@/lib/my-investor/device-partition';
 import { bumpAccountEpoch, readAccountEpoch } from '@/lib/my-investor/plan-owner';
 import {
@@ -40,9 +45,60 @@ export type SyncPullResult =
   | 'pushed_local'
   | 'empty'
   | 'skipped'
+  | 'setup_missing'
+  | 'unauthorized'
   | 'error';
 
-export type SyncPushResult = 'ok' | 'skipped' | 'error';
+export type SyncPushResult = 'ok' | 'skipped' | 'unauthorized' | 'error';
+
+type AuthRejectedHandler = (userId: string) => void;
+type SyncResultHandler = (result: SyncPushResult) => void;
+
+let authRejectedHandler: AuthRejectedHandler | null = null;
+let syncResultHandler: SyncResultHandler | null = null;
+const syncResultListeners = new Set<SyncResultHandler>();
+
+export function registerMyInvestorAuthRejected(handler: AuthRejectedHandler | null): void {
+  authRejectedHandler = handler;
+}
+
+export function registerMyInvestorSyncResult(handler: SyncResultHandler | null): void {
+  syncResultHandler = handler;
+}
+
+export function subscribeMyInvestorSyncResult(handler: SyncResultHandler): () => void {
+  syncResultListeners.add(handler);
+  return () => {
+    syncResultListeners.delete(handler);
+  };
+}
+
+function notifyAuthRejected(userId: string): void {
+  authRejectedHandler?.(userId);
+}
+
+function notifySyncResult(result: SyncPushResult): void {
+  syncResultHandler?.(result);
+  for (const listener of syncResultListeners) listener(result);
+}
+
+/** Wait for the cloud write that follows a signed-in save or removal. */
+export function waitForMyInvestorCloudWrite(timeoutMs = 8000): Promise<SyncPushResult> {
+  if (!isOpaqueAccountId(getMyInvestorStorageUserId()) || cloudPushesBlocked()) {
+    return Promise.resolve('skipped');
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      stop();
+      resolve('error');
+    }, timeoutMs);
+    const stop = subscribeMyInvestorSyncResult((result) => {
+      clearTimeout(timer);
+      stop();
+      resolve(result);
+    });
+  });
+}
 
 function asWorkspacePayload(raw: unknown): MyInvestorState | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -89,7 +145,11 @@ export async function pullMyInvestorWorkspace(userId: string): Promise<SyncPullR
     if (!syncFlightStillApplies(expectedUserId, epoch)) return 'skipped';
 
     if (error) {
-      if (cloudUnavailable(error)) return 'skipped';
+      if (cloudUnavailable(error)) return 'setup_missing';
+      if (cloudAuthRejected(error)) {
+        notifyAuthRejected(expectedUserId);
+        return 'unauthorized';
+      }
       return 'error';
     }
 
@@ -125,10 +185,13 @@ export async function pullMyInvestorWorkspace(userId: string): Promise<SyncPullR
       return ok ? 'applied_remote' : 'skipped';
     }
 
-    if (!isMyInvestorStateEmpty(local) && localTs && (!remotePayload || localTs > remoteTs)) {
+    if (!isMyInvestorStateEmpty(local) && (!localTs || !remotePayload || localTs > remoteTs)) {
       if (!workspaceEligibleForCloud(local.owner, expectedUserId)) return 'kept_local';
       const push = await pushMyInvestorWorkspace(expectedUserId, local, epoch);
-      return push === 'ok' ? 'pushed_local' : push === 'skipped' ? 'kept_local' : 'error';
+      if (push === 'unauthorized') return 'unauthorized';
+      if (push === 'ok') return 'pushed_local';
+      if (push === 'skipped') return 'skipped';
+      return 'error';
     }
 
     if (isMyInvestorStateEmpty(local) && !remotePayload) return 'empty';
@@ -159,6 +222,10 @@ async function runMyInvestorWorkspacePush(
     if (cloudPushesBlocked() || !syncFlightStillApplies(userId, epoch)) return 'skipped';
     if (!result.ok) {
       if (result.error === 'workspace_deleted') return 'skipped';
+      if (result.error === 'Sign in required') {
+        notifyAuthRejected(userId);
+        return 'unauthorized';
+      }
       return 'error';
     }
     writeAccountGeneration(userId, result.generation);
@@ -236,6 +303,8 @@ export function scheduleMyInvestorCloudPush(userId: string, state: MyInvestorSta
   pushTimer = setTimeout(() => {
     pushTimer = null;
     if (cloudPushesBlocked() || !syncFlightStillApplies(expectedUserId, epoch)) return;
-    void pushMyInvestorWorkspace(expectedUserId, state, epoch);
+    void pushMyInvestorWorkspace(expectedUserId, state, epoch).then((result) => {
+      notifySyncResult(result);
+    });
   }, 800);
 }

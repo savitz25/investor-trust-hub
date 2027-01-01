@@ -19,7 +19,7 @@ function BookmarkIcon({ className }: { className: string }) {
 
 /**
  * The My TrustHub account control. My Investor stays a separate legacy link.
- * Signed-out title states that accounts are invitation-only.
+ * Signed-out title invites the visitor to create an account with their email.
  */
 export function MyTrustHubAccountEntry({
   variant = 'desktop',

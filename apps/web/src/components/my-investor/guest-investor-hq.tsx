@@ -1,23 +1,57 @@
 'use client';
 
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { SavedFirms } from '@/components/my-investor/saved-firms';
 import { AccountControls } from '@/components/my-investor/account-controls';
 import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
+import {
+  AUTH_LINK_INVALID_MESSAGE,
+  investorAuthLinkFailed,
+  stripInvestorAuthParams,
+} from '@/lib/my-investor/auth-error';
+import { investorSessionNoticeMessage } from '@/lib/my-investor/session-recovery';
+import {
+  confirmedSaveNote,
+  profileSaveNote,
+  workspaceSyncStatusCopy,
+} from '@/lib/my-investor/save-copy';
 import { saveFirm } from '@/lib/my-investor/storage';
+import { waitForMyInvestorCloudWrite } from '@/lib/my-investor/sync';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 
 export function GuestInvestorHq() {
-  const { user, loading, configured, missingEnv, workspaceStorage, signOutLocal } = useMyInvestor();
+  const { user, loading, configured, missingEnv, workspaceStorage, sessionNotice, signOutLocal } =
+    useMyInvestor();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
+  const [authLinkFailed, setAuthLinkFailed] = useState(false);
   const [message, setMessage] = useState<string | null>(
     configured
       ? null
       : `Signed-in accounts need ${missingEnv.join(', ') || 'NEXT_PUBLIC_SUPABASE_URL'}. Guest research stays on this device.`,
   );
+
+  useEffect(() => {
+    function applyAuthErrorFromUrl() {
+      const failed = investorAuthLinkFailed(window.location.search, window.location.hash);
+      if (!failed) return;
+      setAuthLinkFailed(true);
+      const next = stripInvestorAuthParams(window.location.href);
+      window.history.replaceState(window.history.state, '', next);
+    }
+
+    applyAuthErrorFromUrl();
+    const retry = window.setTimeout(applyAuthErrorFromUrl, 0);
+    window.addEventListener('hashchange', applyAuthErrorFromUrl);
+    window.addEventListener('popstate', applyAuthErrorFromUrl);
+    return () => {
+      window.clearTimeout(retry);
+      window.removeEventListener('hashchange', applyAuthErrorFromUrl);
+      window.removeEventListener('popstate', applyAuthErrorFromUrl);
+    };
+  }, []);
 
   async function onMagicLink(event: FormEvent) {
     event.preventDefault();
@@ -49,8 +83,23 @@ export function GuestInvestorHq() {
     setMessage(error ? 'Could not sign in.' : 'Signed in.');
   }
 
+  const notice = investorSessionNoticeMessage(sessionNotice);
+
   return (
     <div>
+      {authLinkFailed ? (
+        <div className="mb-4 rounded-2xl border border-[var(--ith-border)] bg-white p-4" role="alert">
+          <p className="text-sm text-slate-800">{AUTH_LINK_INVALID_MESSAGE}</p>
+          <p className="mt-2 text-sm text-slate-700">
+            Enter your email below to send a new sign-in link.
+          </p>
+        </div>
+      ) : null}
+      {notice ? (
+        <p className="mb-4 text-sm text-slate-800" role="status">
+          {notice}
+        </p>
+      ) : null}
       <p className="text-sm text-slate-700">
         {loading
           ? 'Checking this browser for a signed-in account.'
@@ -58,10 +107,7 @@ export function GuestInvestorHq() {
             ? 'Signed in. Research for this account stays on this account key.'
             : 'Guest mode. Research stays on this device.'}
       </p>
-      <p className="mt-2 text-sm text-slate-700">
-        Sync status: {workspaceStorage.syncStatus}. Cloud sync stays on this device when the
-        workspace table is missing.
-      </p>
+      <p className="mt-2 text-sm text-slate-700">{workspaceSyncStatusCopy(workspaceStorage)}</p>
       {!configured ? (
         <p className="mt-2 text-sm" role="status">
           Guest mode is on because these environment names are missing:{' '}
@@ -88,7 +134,16 @@ export function GuestInvestorHq() {
               crd: null,
               kind: 'official_firm',
             });
-            setMessage(outcome.ok ? 'Saved on this device.' : outcome.error);
+            if (!outcome.ok) {
+              setMessage(outcome.error);
+              return;
+            }
+            const signedIn = Boolean(user);
+            setMessage(profileSaveNote({ signedIn, syncStatus: 'syncing' }));
+            if (!signedIn) return;
+            void waitForMyInvestorCloudWrite().then((result) => {
+              setMessage(confirmedSaveNote({ signedIn: true, writeConfirmed: result === 'ok' }));
+            });
           }}
         >
           <label className="block text-sm" htmlFor="investor-save-slug">
@@ -146,7 +201,7 @@ export function GuestInvestorHq() {
             />
           </label>
           <button className="th-btn-primary" type="submit" disabled={!configured}>
-            Email a sign-in link
+            {authLinkFailed ? 'Send a new sign-in link' : 'Email a sign-in link'}
           </button>
           <label className="block text-sm" htmlFor="investor-account-password">
             Password
