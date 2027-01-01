@@ -69,16 +69,17 @@ export function GuestInvestorHq() {
         </p>
       ) : null}
 
-      <section aria-labelledby="saved-firms" className="mt-6">
+      <section aria-labelledby="saved-firms" className="mt-6" data-ph-mask>
         <h2 id="saved-firms" className="font-serif text-2xl text-[var(--ith-navy)]">Saved firms</h2>
         <p className="mt-2 text-sm text-slate-700">
           Saved firms are research only. Saving does not create a Watch and does not contact a firm.
         </p>
-        <div className="mt-4">
+        <div className="mt-4" data-ph-mask>
           <SavedFirms />
         </div>
         <form
           className="mt-4 space-y-3"
+          data-ph-mask
           onSubmit={(event) => {
             event.preventDefault();
             const outcome = saveFirm({
@@ -98,6 +99,7 @@ export function GuestInvestorHq() {
               className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
               value={slug}
               onChange={(event) => setSlug(event.target.value)}
+              data-ph-mask
             />
           </label>
           <label className="block text-sm" htmlFor="investor-save-name">
@@ -108,6 +110,7 @@ export function GuestInvestorHq() {
               className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
               value={name}
               onChange={(event) => setName(event.target.value)}
+              data-ph-mask
             />
           </label>
           <button className="th-btn-secondary" type="submit">
@@ -128,7 +131,7 @@ export function GuestInvestorHq() {
           </button>
         </>
       ) : (
-        <form className="mt-6 space-y-3" onSubmit={(event) => void onMagicLink(event)}>
+        <form className="mt-6 space-y-3" data-ph-mask onSubmit={(event) => void onMagicLink(event)}>
           <label className="block text-sm" htmlFor="investor-account-email">
             Email
             <input
@@ -139,6 +142,7 @@ export function GuestInvestorHq() {
               className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
+              data-ph-mask
             />
           </label>
           <button className="th-btn-primary" type="submit" disabled={!configured}>
@@ -154,6 +158,7 @@ export function GuestInvestorHq() {
               className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
+              data-ph-mask
             />
           </label>
           <button

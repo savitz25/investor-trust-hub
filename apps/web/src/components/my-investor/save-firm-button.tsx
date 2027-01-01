@@ -193,14 +193,14 @@ export function SaveFirmButton({ slug, name, crd, kind, parentHandoff = false }:
   }
 
   return (
-    <div className="mt-5" data-my-investor-save={slug}>
+    <div className="mt-5" data-my-investor-save={slug} data-ph-mask data-saved-firm="">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <button
           type="button"
           className={saved ? 'th-btn-secondary' : 'th-btn-primary'}
           onClick={saved ? onUnsave : onSave}
           aria-pressed={saved}
-          aria-label={`${profileSaveLabel(saved)} ${name}`}
+          aria-label={saved ? 'Saved firm' : 'Save firm'}
         >
           {profileSaveLabel(saved)}
         </button>

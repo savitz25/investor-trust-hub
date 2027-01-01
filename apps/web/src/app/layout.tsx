@@ -83,7 +83,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         data-th-chassis={TH_CHASSIS_VERSION}
       >
         <MyInvestorProvider>
-        <PosthogRoot />
+        <PosthogRoot environment={process.env.VERCEL_ENV} />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
