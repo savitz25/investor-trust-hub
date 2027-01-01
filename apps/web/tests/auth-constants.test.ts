@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
 import { sanitizePostLoginPath } from '@/lib/my-investor/auth-constants';
 import { parseSavedFirms } from '@/lib/my-investor/types';
 import { replaceStateFromRemote, setMyInvestorStorageIdentity, listSavedFirms } from '@/lib/my-investor/storage';

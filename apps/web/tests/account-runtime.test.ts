@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
 import { saveFirm, listSavedFirms, removeSavedFirm, loadState, saveState, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
 import { presentInvestorAccountActivity, countFromResult } from '@/lib/my-investor/account-activity';
 import { firstExportReadError } from '@/lib/my-investor/account-data';

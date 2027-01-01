@@ -1,13 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
 import { saveFirm, listSavedFirms } from '@/lib/my-investor/storage';
 import { handleInvestorAuthIdentity } from '@/lib/my-investor/account-tab';
 import { accountSavedFirmsKey } from '@/lib/my-investor/device-partition';
 import { markIdentityCheckFinished } from '@/lib/my-investor/plan-owner';
 import { clearPendingWrites } from '@/lib/my-investor/pending-writes';
 import { loadState, registerMyInvestorCloudPush, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
-import { cancelMyInvestorCloudPush, pullMyInvestorWorkspace, scheduleMyInvestorCloudPush } from '@/lib/my-investor/sync';
+import {
+  cancelMyInvestorCloudPush,
+  prepareInvestorAccountDelete,
+  pullMyInvestorWorkspace,
+  pushMyInvestorWorkspace,
+  resetMyInvestorCloudPushGate,
+  scheduleMyInvestorCloudPush,
+} from '@/lib/my-investor/sync';
 import { releaseAccountPartition } from '@/lib/my-investor/account-tab';
 import { SAVED_FIRMS_GUEST_KEY, accountUpdatedAtKey } from '@/lib/my-investor/types';
+import { makeWorkspaceTombstone } from '@/lib/my-investor/workspace-tombstone';
 import { FIRM_A, FIRM_B, FIRM_C, installAccountMemory } from './account-memory';
 
 const ACCOUNT_A = '11111111-1111-4111-8111-111111111111';
@@ -27,6 +37,7 @@ const cloud = {
 };
 
 let pullGate: Promise<void> | null = null;
+let upsertGate: Promise<void> | null = null;
 
 vi.mock('@/lib/supabase/client', () => ({
   createBrowserSupabaseClient: () => ({
@@ -57,6 +68,24 @@ vi.mock('@/lib/supabase/client', () => ({
   }),
 }));
 
+vi.mock('@/actions/account', () => ({
+  upsertInvestorWorkspaceAction: async (
+    _userId: string,
+    payload: { updatedAt?: string; savedFirms?: Array<{ slug: string }>; generation?: number; deleted?: boolean },
+    clientUpdatedAt: string,
+  ) => {
+    if (upsertGate) await upsertGate;
+    const current = cloud.payload as { deleted?: boolean; generation?: number } | null;
+    if (current?.deleted === true && (payload.generation ?? 0) <= (current.generation ?? 0)) {
+      return { ok: false, error: 'workspace_deleted' };
+    }
+    cloud.upserts.push({ payload, client_updated_at: clientUpdatedAt });
+    cloud.payload = payload as typeof cloud.payload;
+    cloud.clientUpdatedAt = clientUpdatedAt;
+    return { ok: true };
+  },
+}));
+
 function firmRow(firm: typeof FIRM_A) {
   return {
     slug: firm.slug,
@@ -79,11 +108,14 @@ function reset() {
   cloud.clientUpdatedAt = '';
   cloud.upserts = [];
   pullGate = null;
+  upsertGate = null;
+  resetMyInvestorCloudPushGate();
 }
 
 beforeEach(reset);
 afterEach(() => {
   registerMyInvestorCloudPush(null);
+  resetMyInvestorCloudPushGate();
   vi.useRealTimers();
 });
 
@@ -222,12 +254,13 @@ describe('account cloud sync', () => {
       updatedAt: loadState().updatedAt,
     };
     cloud.clientUpdatedAt = loadState().updatedAt;
+    await prepareInvestorAccountDelete();
     releaseAccountPartition(ACCOUNT_A);
-    cloud.payload = null;
-    cloud.clientUpdatedAt = '';
+    cloud.payload = makeWorkspaceTombstone(ACCOUNT_A, { generation: 0 }, '2026-06-02T00:00:00.000Z') as unknown as typeof cloud.payload;
+    cloud.clientUpdatedAt = '2026-06-02T00:00:00.000Z';
     await vi.advanceTimersByTimeAsync(800);
     expect(cloud.upserts).toHaveLength(0);
-    expect(cloud.payload).toBeNull();
+    expect(cloud.payload).toMatchObject({ deleted: true });
   });
 
   it('a new edit after delete does push', async () => {
@@ -237,8 +270,10 @@ describe('account cloud sync', () => {
       scheduleMyInvestorCloudPush(userId, state);
     });
     saveFirm(FIRM_A);
+    await prepareInvestorAccountDelete();
     releaseAccountPartition(ACCOUNT_A);
-    cloud.payload = null;
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    cloud.payload = makeWorkspaceTombstone(ACCOUNT_A, { generation: 0 }, '2026-06-02T00:00:00.000Z') as unknown as typeof cloud.payload;
     cloud.upserts = [];
     saveFirm(FIRM_B);
     await vi.advanceTimersByTimeAsync(800);
@@ -257,5 +292,73 @@ describe('account cloud sync', () => {
     cancelMyInvestorCloudPush();
     await vi.advanceTimersByTimeAsync(800);
     expect(cloud.upserts).toHaveLength(0);
+  });
+
+  it('a timer push racing delete cannot recreate the workspace', async () => {
+    vi.useFakeTimers();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    registerMyInvestorCloudPush((userId, state) => {
+      scheduleMyInvestorCloudPush(userId, state);
+    });
+    saveFirm(FIRM_A);
+    cloud.payload = {
+      savedFirms: [firmRow(FIRM_A)],
+      owner: ACCOUNT_A,
+      updatedAt: loadState().updatedAt,
+    };
+    cloud.clientUpdatedAt = loadState().updatedAt;
+    const deleting = prepareInvestorAccountDelete();
+    cloud.payload = makeWorkspaceTombstone(ACCOUNT_A, { generation: 0 }, '2026-06-02T00:00:00.000Z') as unknown as typeof cloud.payload;
+    await deleting;
+    await vi.advanceTimersByTimeAsync(800);
+    expect(cloud.upserts).toHaveLength(0);
+    expect(cloud.payload).toMatchObject({ deleted: true });
+  });
+
+  it('an in-flight push during delete cannot recreate the workspace', async () => {
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    saveFirm(FIRM_A);
+    cloud.payload = {
+      savedFirms: [firmRow(FIRM_A)],
+      owner: ACCOUNT_A,
+      updatedAt: loadState().updatedAt,
+    };
+    cloud.clientUpdatedAt = loadState().updatedAt;
+    let release!: () => void;
+    upsertGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inFlight = pushMyInvestorWorkspace(ACCOUNT_A, loadState());
+    const deleting = prepareInvestorAccountDelete();
+    release();
+    await inFlight;
+    cloud.payload = makeWorkspaceTombstone(ACCOUNT_A, cloud.payload, '2026-06-02T00:00:00.000Z') as unknown as typeof cloud.payload;
+    await deleting;
+    expect(cloud.payload).toMatchObject({ deleted: true });
+    const stale = await pushMyInvestorWorkspace(ACCOUNT_A, {
+      version: 1,
+      savedFirms: [firmRow(FIRM_A)],
+      owner: ACCOUNT_A,
+      updatedAt: '2026-06-01T00:00:00.000Z',
+      generation: 0,
+    });
+    expect(stale).toBe('skipped');
+    expect(cloud.payload).toMatchObject({ deleted: true });
+  });
+
+  it('a failed delete keeps pushes blocked until a later explicit edit', async () => {
+    vi.useFakeTimers();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    registerMyInvestorCloudPush((userId, state) => {
+      scheduleMyInvestorCloudPush(userId, state);
+    });
+    saveFirm(FIRM_A);
+    await prepareInvestorAccountDelete();
+    scheduleMyInvestorCloudPush(ACCOUNT_A, loadState());
+    await vi.advanceTimersByTimeAsync(800);
+    expect(cloud.upserts).toHaveLength(0);
+    saveFirm(FIRM_B);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(cloud.upserts.length).toBeGreaterThan(0);
   });
 });

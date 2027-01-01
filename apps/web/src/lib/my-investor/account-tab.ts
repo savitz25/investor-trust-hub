@@ -14,7 +14,7 @@ import {
   markIdentityCheckPending,
 } from '@/lib/my-investor/plan-owner';
 import { flushPendingAccountWrites, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
-import { cancelMyInvestorCloudPush } from '@/lib/my-investor/sync';
+import { blockMyInvestorCloudPushes, cancelMyInvestorCloudPush } from '@/lib/my-investor/sync';
 import { flushPendingParentOps } from '@/lib/my-investor/parent-adapter';
 
 export { markIdentityCheckFinished, markIdentityCheckPending };
@@ -97,7 +97,7 @@ export function clearReleasedAccountMarker(): void {
 /** Drop the named account key. Guest research is not removed. */
 export function releaseAccountPartition(accountId: string): void {
   if (!isOpaqueAccountId(accountId) || typeof localStorage === 'undefined') return;
-  cancelMyInvestorCloudPush();
+  blockMyInvestorCloudPushes();
   clearAccountPartition(localStorage, accountId);
   bumpAccountEpoch();
   if (typeof window !== 'undefined') {

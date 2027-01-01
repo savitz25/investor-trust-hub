@@ -9,6 +9,7 @@
  */
 
 import { workspaceEligibleForCloud } from '@/lib/my-investor/account-upload';
+import { allowCloudPushesAfterEdit } from '@/lib/my-investor/cloud-push-gate';
 import { pushAccountOverflow } from '@/lib/my-investor/account-overflow';
 import {
   accountStorageKey,
@@ -112,6 +113,7 @@ function persistAccountBlob(accountId: string, state: MyInvestorState): boolean 
       savedFirms: parseSavedFirms(JSON.stringify(state.savedFirms ?? [])),
       owner: accountId,
       updatedAt: state.updatedAt || '',
+      generation: state.generation ?? readAccountState(accountId).generation ?? 0,
     };
     if (!writeAccountState(accountId, owned)) return false;
     localStorage.setItem(accountStorageKey(accountId), JSON.stringify(owned));
@@ -239,6 +241,7 @@ export function replaceStateFromRemote(
     savedFirms: parseSavedFirms(JSON.stringify(Array.isArray(raw.savedFirms) ? raw.savedFirms : [])),
     owner: expectedUserId,
     updatedAt: remoteUpdatedAt || raw.updatedAt || '',
+    generation: raw.generation ?? 0,
   };
   const ok = persistAccountBlob(expectedUserId, next);
   if (ok) dispatchChange();
@@ -274,6 +277,7 @@ export function saveState(
     version: 1,
     savedFirms: parseSavedFirms(JSON.stringify(state.savedFirms ?? [])),
     updatedAt: nowIso(),
+    generation: state.generation ?? (isOpaqueAccountId(activeUserId) ? readAccountState(activeUserId).generation : 0),
     ...(isOpaqueAccountId(activeUserId)
       ? { owner: activeUserId }
       : normalizePlanOwner(state.owner)
@@ -285,6 +289,7 @@ export function saveState(
       return { ok: false, error: 'Could not save My Investor on this device.' };
     }
     dispatchChange();
+    if (!opts?.skipCloudPush) allowCloudPushesAfterEdit();
     if (
       !opts?.skipCloudPush &&
       cloudPushHandler &&
@@ -337,11 +342,13 @@ function writeRows(rows: SavedFirm[]): boolean {
               savedFirms: rows,
               owner: accountId,
               updatedAt: nowIso(),
+              generation: readAccountState(accountId).generation ?? 0,
             }),
           );
         } catch {
           // The partitioned saved-firms key is the source of truth.
         }
+        allowCloudPushesAfterEdit();
         notifyInvestorStoreChange();
       }
       return ok;

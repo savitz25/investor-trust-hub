@@ -8,12 +8,23 @@ import {
   firstExportReadError,
 } from '@/lib/my-investor/account-data';
 import { cloudTableAbsent, cloudWriteDecision } from '@/lib/my-investor/account-upload';
-import { WORKSPACE_TABLE } from '@/lib/my-investor/types';
+import { WORKSPACE_TABLE, type MyInvestorState } from '@/lib/my-investor/types';
+import {
+  isWorkspaceTombstone,
+  makeWorkspaceTombstone,
+  workspaceWriteAllowed,
+} from '@/lib/my-investor/workspace-tombstone';
 import { createClientIfConfigured } from '@/lib/supabase/server';
 
 type Denied = {
   ok: false;
-  error: 'Sign in required' | 'account_mismatch' | 'export_read_failed' | 'delete_failed';
+  error:
+    | 'Sign in required'
+    | 'account_mismatch'
+    | 'export_read_failed'
+    | 'delete_failed'
+    | 'workspace_deleted'
+    | 'upsert_failed';
 };
 
 async function boundSession(
@@ -64,12 +75,55 @@ export async function exportInvestorAccountAction(
   }
 
   const rows = callerOwnedRows(read.data ? [read.data] : [], session.userId);
+  const workspace = rows[0] ?? null;
   return {
     ok: true,
     cloud: 'present',
     exportedAt: new Date().toISOString(),
-    workspace: rows[0] ?? null,
+    workspace: workspace && isWorkspaceTombstone(workspace.payload) ? null : workspace,
   };
+}
+
+export async function upsertInvestorWorkspaceAction(
+  expectedAccountId: string,
+  payload: MyInvestorState,
+  clientUpdatedAt: string,
+): Promise<{ ok: true } | Denied> {
+  const session = await boundSession(expectedAccountId);
+  if (!session.ok) return session;
+  const supabase = await createClientIfConfigured();
+  if (!supabase) return { ok: false, error: 'Sign in required' };
+  const { data: userData } = await supabase.auth.getUser();
+  if (!userData.user?.id || userData.user.id !== session.userId) {
+    return { ok: false, error: 'Sign in required' };
+  }
+
+  const current = await supabase
+    .from(WORKSPACE_TABLE)
+    .select('payload, user_id')
+    .eq('user_id', session.userId)
+    .maybeSingle();
+  if (current.error) {
+    return { ok: false, error: 'upsert_failed' };
+  }
+  if (!workspaceWriteAllowed(current.data?.payload, payload)) {
+    return { ok: false, error: 'workspace_deleted' };
+  }
+
+  const written = await supabase.from(WORKSPACE_TABLE).upsert(
+    {
+      user_id: session.userId,
+      payload,
+      client_updated_at: clientUpdatedAt,
+      updated_at: clientUpdatedAt,
+    },
+    { onConflict: 'user_id' },
+  );
+  if (written.error) {
+    if (cloudTableAbsent(written.error)) return { ok: false, error: 'upsert_failed' };
+    return { ok: false, error: 'upsert_failed' };
+  }
+  return { ok: true };
 }
 
 export async function deleteInvestorAccountAction(
@@ -80,12 +134,35 @@ export async function deleteInvestorAccountAction(
   const supabase = await createClientIfConfigured();
   if (!supabase) return { ok: false, error: 'Sign in required' };
 
-  const removed = await supabase.from(WORKSPACE_TABLE).delete().eq('user_id', session.userId);
-  if (removed.error && !cloudTableAbsent(removed.error)) {
+  const current = await supabase
+    .from(WORKSPACE_TABLE)
+    .select('payload')
+    .eq('user_id', session.userId)
+    .maybeSingle();
+  if (current.error && !cloudTableAbsent(current.error)) {
+    return { ok: false, error: 'delete_failed' };
+  }
+  if (current.error && cloudTableAbsent(current.error)) {
+    await markAccountPlanRelease();
+    return { ok: true, cloud: 'absent' };
+  }
+
+  const deletedAt = new Date().toISOString();
+  const tombstone = makeWorkspaceTombstone(session.userId, current.data?.payload, deletedAt);
+  const marked = await supabase.from(WORKSPACE_TABLE).upsert(
+    {
+      user_id: session.userId,
+      payload: tombstone,
+      client_updated_at: deletedAt,
+      updated_at: deletedAt,
+    },
+    { onConflict: 'user_id' },
+  );
+  if (marked.error && !cloudTableAbsent(marked.error)) {
     return { ok: false, error: 'delete_failed' };
   }
   await markAccountPlanRelease();
-  return { ok: true, cloud: removed.error ? 'absent' : 'present' };
+  return { ok: true, cloud: marked.error ? 'absent' : 'present' };
 }
 
 export async function investorAccountActivityAction(
@@ -107,5 +184,9 @@ export async function investorAccountActivityAction(
     return { ok: true, cloud: 'present', counts: null };
   }
   const rows = callerOwnedRows(read.data ? [read.data] : [], session.userId);
-  return { ok: true, cloud: 'present', counts: countsFromWorkspace(rows[0]?.payload ?? null) };
+  const payload = rows[0]?.payload ?? null;
+  if (isWorkspaceTombstone(payload)) {
+    return { ok: true, cloud: 'present', counts: { savedFirms: 0 } };
+  }
+  return { ok: true, cloud: 'present', counts: countsFromWorkspace(payload) };
 }

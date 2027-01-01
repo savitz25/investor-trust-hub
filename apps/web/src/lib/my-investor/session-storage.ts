@@ -9,11 +9,13 @@ import {
   SAVED_FIRMS_GUEST_KEY,
   SAVED_FIRMS_OWNER_KEY,
   SAVED_MAX,
+  accountGenerationKey,
   accountUpdatedAtKey,
   parseSavedFirms,
   type MyInvestorState,
   type SavedFirm,
 } from '@/lib/my-investor/types';
+import { workspaceGeneration } from '@/lib/my-investor/workspace-tombstone';
 import {
   accountSavedFirmsKey,
   activeAccountPartition,
@@ -123,6 +125,27 @@ export function writeAccountUpdatedAt(accountId: string, updatedAt: string): boo
   }
 }
 
+export function readAccountGeneration(accountId: string): number {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return 0;
+  try {
+    return workspaceGeneration({ generation: Number(local.getItem(accountGenerationKey(accountId))) });
+  } catch {
+    return 0;
+  }
+}
+
+export function writeAccountGeneration(accountId: string, generation: number): boolean {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return false;
+  try {
+    local.setItem(accountGenerationKey(accountId), String(workspaceGeneration({ generation })));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function writeAccountSavedFirms(accountId: string, rows: SavedFirm[]): boolean {
   const local = store();
   if (!local || !isOpaqueAccountId(accountId)) return false;
@@ -159,13 +182,16 @@ export function readAccountState(accountId: string): MyInvestorState {
     savedFirms: readAccountSavedFirms(accountId),
     owner: accountId,
     updatedAt: readAccountUpdatedAt(accountId),
+    generation: readAccountGeneration(accountId),
   };
 }
 
 export function writeAccountState(accountId: string, state: MyInvestorState): boolean {
   const firmsOk = writeAccountSavedFirms(accountId, state.savedFirms);
   const stampOk = state.updatedAt ? writeAccountUpdatedAt(accountId, state.updatedAt) : true;
-  return firmsOk && stampOk;
+  const generationOk =
+    state.generation == null ? true : writeAccountGeneration(accountId, state.generation);
+  return firmsOk && stampOk && generationOk;
 }
 
 export function removeGuestResearch(): void {

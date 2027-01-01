@@ -13,6 +13,7 @@ import {
 import { rememberReleasedAccount, releaseAccountPartition } from '@/lib/my-investor/account-tab';
 import { isOpaqueAccountId } from '@/lib/my-investor/device-partition';
 import { loadState } from '@/lib/my-investor/storage';
+import { prepareInvestorAccountDelete } from '@/lib/my-investor/sync';
 import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
 
 export function AccountControls() {
@@ -58,6 +59,7 @@ export function AccountControls() {
 
   async function onDelete() {
     if (!accountId) return;
+    await prepareInvestorAccountDelete();
     const result = await deleteInvestorAccountAction(accountId);
     if (!result.ok) {
       setMessage('This account research was not deleted.');

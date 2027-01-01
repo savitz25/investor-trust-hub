@@ -22,7 +22,12 @@ export type MyInvestorState = {
   savedFirms: SavedFirm[];
   owner?: string;
   updatedAt: string;
+  generation?: number;
 };
+
+export function accountGenerationKey(userId: string): string {
+  return `${myInvestorUserStoreKey(userId)}:generation`;
+}
 
 export function myInvestorUserStoreKey(userId: string): string {
   return `${MY_INVESTOR_STORE_KEY}:user:${userId}`;
