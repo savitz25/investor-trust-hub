@@ -294,7 +294,7 @@ export function redactSensitiveParamsInText(text: string): string {
     } catch {
       decodedValue = value;
     }
-    if (isSensitiveQueryKey(decodedKey) || isFreeTextQueryValue(decodedValue, decodedKey)) {
+    if (isSensitiveQueryKey(decodedKey) || isFreeTextQueryValue(decodedValue)) {
       return `${lead}${key}=[redacted]`;
     }
     return match;
