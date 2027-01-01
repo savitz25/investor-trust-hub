@@ -196,10 +196,11 @@ test("begin refuses a disabled flag and otherwise sets a hashed nonce cookie", (
   assert.equal(disabled.headers["Cache-Control"], "no-store");
   assert.equal(disabled.headers["Referrer-Policy"], "no-referrer");
 
+  const keys = pair();
   const nonce = "handoff-nonce-value-for-begin-test-0001";
   const started = beginSpecialistHandoff({
     requestUrl: "https://www.investortrusthub.com/api/specialist-identity/begin?return=ask",
-    env: { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true" },
+    env: { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true", MTH_SPECIALIST_IDENTITY_VERIFY_KEY: keys.publicSpki },
     nonce,
   });
   assert.equal(started.status, 303);
@@ -221,11 +222,32 @@ test("begin refuses a disabled flag and otherwise sets a hashed nonce cookie", (
   assert.equal(started.headers["Referrer-Policy"], "no-referrer");
   const generated = beginSpecialistHandoff({
     requestUrl: "https://www.investortrusthub.com/api/specialist-identity/begin?return=ask",
-    env: { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true" },
+    env: { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true", MTH_SPECIALIST_IDENTITY_VERIFY_KEY: keys.publicSpki },
   });
   const generatedNonce = new URL(generated.location).searchParams.get("nonce") ?? "";
   assert.equal(Buffer.from(generatedNonce, "base64url").length, 32);
   assert.equal(generated.cookies[0]?.value, handoffNonceHash(generatedNonce));
+});
+
+test("begin refuses a missing, empty, or invalid verify key without setting the nonce cookie", () => {
+  const requestUrl = "https://www.investortrusthub.com/api/specialist-identity/begin?return=ask";
+  for (const env of [
+    { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true" },
+    { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true", MTH_SPECIALIST_IDENTITY_VERIFY_KEY: "" },
+    { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true", MTH_SPECIALIST_IDENTITY_VERIFY_KEY: "   " },
+    { INVESTOR_SPECIALIST_HANDOFF_ENABLED: "true", MTH_SPECIALIST_IDENTITY_VERIFY_KEY: "not-a-key" },
+  ]) {
+    const refused = beginSpecialistHandoff({
+      requestUrl,
+      env,
+      nonce: "should-not-be-used",
+    });
+    assert.equal(refused.status, 303);
+    assert.match(refused.location, /\/my-investor-trust-hub\/handoff-error\?reason=linking_unconfigured/);
+    assert.equal(refused.cookies.length, 0);
+    assert.equal(refused.headers["Cache-Control"], "no-store");
+    assert.equal(refused.headers["Referrer-Policy"], "no-referrer");
+  }
 });
 
 test("arrive success sets a session and redirects to /my-investor-trust-hub", async () => {
@@ -640,7 +662,9 @@ function assertNonceSetCookie(header: string, value: string, maxAge: number) {
 
 test("begin and arrive routes emit exact nonce Set-Cookie attributes including the clearing cookie", async () => {
   const previousFlag = process.env.INVESTOR_SPECIALIST_HANDOFF_ENABLED;
+  const previousKey = process.env.MTH_SPECIALIST_IDENTITY_VERIFY_KEY;
   process.env.INVESTOR_SPECIALIST_HANDOFF_ENABLED = "true";
+  process.env.MTH_SPECIALIST_IDENTITY_VERIFY_KEY = pair().publicSpki;
   try {
     const { GET } = await import("../../../app/api/specialist-identity/begin/route");
     const begin = await GET(new Request("https://www.investortrusthub.com/api/specialist-identity/begin?return=ask"));
@@ -666,6 +690,8 @@ test("begin and arrive routes emit exact nonce Set-Cookie attributes including t
   } finally {
     if (previousFlag === undefined) delete process.env.INVESTOR_SPECIALIST_HANDOFF_ENABLED;
     else process.env.INVESTOR_SPECIALIST_HANDOFF_ENABLED = previousFlag;
+    if (previousKey === undefined) delete process.env.MTH_SPECIALIST_IDENTITY_VERIFY_KEY;
+    else process.env.MTH_SPECIALIST_IDENTITY_VERIFY_KEY = previousKey;
   }
 });
 
@@ -682,7 +708,17 @@ test("handoff error copy restarts cookie and expiry failures from Ask and hides 
     assert.equal(/assertion|signature/i.test(`${copy.title} ${copy.body}`), false, reason);
   }
   const fallback = handoffErrorCopy("unknown");
+  assert.equal(fallback.title, "Ask sign-in did not finish");
   assert.equal(/nonce|cookie|assertion|signature/i.test(`${fallback.title} ${fallback.body}`), false);
+  for (const reason of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+    const copy = handoffErrorCopy(reason);
+    assert.equal(copy.title, fallback.title, reason);
+    assert.equal(copy.body, fallback.body, reason);
+    assert.equal(typeof copy.title, "string", reason);
+    assert.equal(typeof copy.body, "string", reason);
+    assert.equal(copy.title.length > 0, true, reason);
+    assert.equal(copy.body.length > 0, true, reason);
+  }
   assert.equal(ASK_MY_TRUSTHUB_URL, "https://www.asktrusthub.com/my");
   const page = readFileSync(new URL("../../../app/my-investor-trust-hub/handoff-error/page.tsx", import.meta.url), "utf8");
   const askLink = page.indexOf("ASK_MY_TRUSTHUB_URL");
