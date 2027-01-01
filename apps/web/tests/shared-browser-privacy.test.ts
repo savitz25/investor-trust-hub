@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { saveFirm, listSavedFirms, removeSavedFirm } from '@/lib/my-investor/storage';
+import { saveFirm, listSavedFirms, removeSavedFirm, isFirmSaved } from '@/lib/my-investor/storage';
+import { deviceFirstProfileSave, deviceFirstProfileUnsave } from '@/lib/my-investor/parent-adapter';
 import {
   handleInvestorAuthIdentity,
   rememberReleasedAccount,
@@ -198,6 +199,48 @@ describe('shared-browser privacy', () => {
     expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').not.toContain(FIRM_A.slug);
   });
 
+  it('guest snapshot [X, Y] plus pending save Z resolves as guest to [X, Y, Z]', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_C);
+    saveFirm(FIRM_B);
+    const kept = JSON.parse(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '[]') as Array<{ slug: string; name: string; savedAt: string }>;
+    sessionStorage.clear();
+    clearPendingWrites();
+    setMyInvestorStorageIdentity(null);
+    markIdentityCheckPending();
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_C.slug, FIRM_B.slug]);
+    expect(listSavedFirms()).not.toEqual([]);
+    saveFirm(FIRM_A);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_C.slug, FIRM_B.slug, FIRM_A.slug]);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY)).toContain(FIRM_C.slug);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').not.toContain(FIRM_A.slug);
+    handleInvestorAuthIdentity(null);
+    const stored = JSON.parse(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '[]') as Array<{ slug: string; name: string; savedAt: string }>;
+    expect(stored.map((row) => row.slug)).toEqual([FIRM_C.slug, FIRM_B.slug, FIRM_A.slug]);
+    expect(stored[0]?.name).toBe(kept[0]?.name);
+    expect(stored[1]?.name).toBe(kept[1]?.name);
+    expect(stored[0]?.savedAt).toBe(kept[0]?.savedAt);
+    expect(stored[1]?.savedAt).toBe(kept[1]?.savedAt);
+  });
+
+  it('pending-window save and unsave paths go through the pending queue', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_C);
+    sessionStorage.clear();
+    clearPendingWrites();
+    setMyInvestorStorageIdentity(null);
+    markIdentityCheckPending();
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_C.slug]);
+    expect(deviceFirstProfileSave(FIRM_A).device.ok).toBe(true);
+    expect(isFirmSaved(FIRM_A.slug)).toBe(true);
+    expect(deviceFirstProfileUnsave({ slug: FIRM_C.slug, crd: FIRM_C.crd, kind: FIRM_C.kind }).removed).toBe(true);
+    expect(isFirmSaved(FIRM_C.slug)).toBe(false);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY)).toContain(FIRM_C.slug);
+    expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '').not.toContain(FIRM_A.slug);
+    handleInvestorAuthIdentity(null);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_A.slug]);
+  });
+
   it('pending guest writes merge into existing guest research', () => {
     handleInvestorAuthIdentity(null);
     saveFirm(FIRM_C);
@@ -220,14 +263,12 @@ describe('shared-browser privacy', () => {
     clearPendingWrites();
     setMyInvestorStorageIdentity(null);
     markIdentityCheckPending();
-    queuePendingSavedFirms([{
-      slug: FIRM_C.slug,
-      name: 'Edited research name',
-      crd: FIRM_C.crd,
-      kind: FIRM_C.kind,
-      profilePath: `/firm/${FIRM_C.slug}`,
-      savedAt: '2026-01-01T00:00:00.000Z',
-    }]);
+    const current = JSON.parse(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '[]') as Array<{
+      slug: string; name: string; crd: string | null; kind: 'official_firm'; profilePath: string; savedAt: string;
+    }>;
+    queuePendingSavedFirms(current.map((row) => (
+      row.slug === FIRM_C.slug ? { ...row, name: 'Edited research name' } : row
+    )));
     handleInvestorAuthIdentity(null);
     const merged = JSON.parse(localStorage.getItem(SAVED_FIRMS_GUEST_KEY) ?? '[]') as Array<{ slug: string; name: string; savedAt: string }>;
     expect(merged.map((row) => row.slug)).toEqual([FIRM_C.slug, FIRM_B.slug, FIRM_A.slug]);

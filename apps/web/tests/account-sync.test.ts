@@ -5,7 +5,8 @@ import { accountSavedFirmsKey } from '@/lib/my-investor/device-partition';
 import { markIdentityCheckFinished } from '@/lib/my-investor/plan-owner';
 import { clearPendingWrites } from '@/lib/my-investor/pending-writes';
 import { loadState, registerMyInvestorCloudPush, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
-import { pullMyInvestorWorkspace, scheduleMyInvestorCloudPush } from '@/lib/my-investor/sync';
+import { cancelMyInvestorCloudPush, pullMyInvestorWorkspace, scheduleMyInvestorCloudPush } from '@/lib/my-investor/sync';
+import { releaseAccountPartition } from '@/lib/my-investor/account-tab';
 import { SAVED_FIRMS_GUEST_KEY, accountUpdatedAtKey } from '@/lib/my-investor/types';
 import { FIRM_A, FIRM_B, FIRM_C, installAccountMemory } from './account-memory';
 
@@ -87,7 +88,7 @@ afterEach(() => {
 });
 
 describe('account cloud sync', () => {
-  it('a stale device does not overwrite a newer cloud copy', async () => {
+  it('a newer cloud copy wins over an older local copy', async () => {
     handleInvestorAuthIdentity(ACCOUNT_A);
     localStorage.setItem(accountSavedFirmsKey(ACCOUNT_A), JSON.stringify([firmRow(FIRM_C)]));
     localStorage.setItem(accountUpdatedAtKey(ACCOUNT_A), '2026-01-01T00:00:00.000Z');
@@ -102,6 +103,24 @@ describe('account cloud sync', () => {
     expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_A.slug, FIRM_B.slug]);
     expect(cloud.upserts).toHaveLength(0);
     expect(localStorage.getItem(SAVED_FIRMS_GUEST_KEY)).toBeNull();
+  });
+
+  it('an older cloud copy is overwritten by newer local data', async () => {
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    localStorage.setItem(accountSavedFirmsKey(ACCOUNT_A), JSON.stringify([firmRow(FIRM_A), firmRow(FIRM_B)]));
+    localStorage.setItem(accountUpdatedAtKey(ACCOUNT_A), '2026-06-01T00:00:00.000Z');
+    cloud.payload = {
+      savedFirms: [firmRow(FIRM_C)],
+      owner: ACCOUNT_A,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    cloud.clientUpdatedAt = '2026-01-01T00:00:00.000Z';
+    const result = await pullMyInvestorWorkspace(ACCOUNT_A);
+    expect(result).toBe('pushed_local');
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_A.slug, FIRM_B.slug]);
+    expect(cloud.upserts).toHaveLength(1);
+    expect(cloud.upserts[0]?.payload.savedFirms?.map((row) => row.slug)).toEqual([FIRM_A.slug, FIRM_B.slug]);
+    expect(cloud.payload?.savedFirms.map((row) => row.slug)).toEqual([FIRM_A.slug, FIRM_B.slug]);
   });
 
   it('a new empty device restores the cloud copy', async () => {
@@ -188,5 +207,55 @@ describe('account cloud sync', () => {
     await vi.advanceTimersByTimeAsync(800);
     expect(cloud.upserts).toHaveLength(0);
     expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+  });
+
+  it('delete cancels a pending push and leaves the cloud row deleted', async () => {
+    vi.useFakeTimers();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    registerMyInvestorCloudPush((userId, state) => {
+      scheduleMyInvestorCloudPush(userId, state);
+    });
+    saveFirm(FIRM_A);
+    cloud.payload = {
+      savedFirms: [firmRow(FIRM_A)],
+      owner: ACCOUNT_A,
+      updatedAt: loadState().updatedAt,
+    };
+    cloud.clientUpdatedAt = loadState().updatedAt;
+    releaseAccountPartition(ACCOUNT_A);
+    cloud.payload = null;
+    cloud.clientUpdatedAt = '';
+    await vi.advanceTimersByTimeAsync(800);
+    expect(cloud.upserts).toHaveLength(0);
+    expect(cloud.payload).toBeNull();
+  });
+
+  it('a new edit after delete does push', async () => {
+    vi.useFakeTimers();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    registerMyInvestorCloudPush((userId, state) => {
+      scheduleMyInvestorCloudPush(userId, state);
+    });
+    saveFirm(FIRM_A);
+    releaseAccountPartition(ACCOUNT_A);
+    cloud.payload = null;
+    cloud.upserts = [];
+    saveFirm(FIRM_B);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(cloud.upserts).toHaveLength(1);
+    expect(cloud.upserts[0]?.payload.savedFirms?.map((row) => row.slug)).toEqual([FIRM_B.slug]);
+  });
+
+  it('sign-out cancels a pending push', async () => {
+    vi.useFakeTimers();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    registerMyInvestorCloudPush((userId, state) => {
+      scheduleMyInvestorCloudPush(userId, state);
+    });
+    saveFirm(FIRM_A);
+    handleInvestorAuthIdentity(null);
+    cancelMyInvestorCloudPush();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(cloud.upserts).toHaveLength(0);
   });
 });

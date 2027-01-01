@@ -164,8 +164,9 @@ export function flushPendingAccountWrites(accountId: string | null): void {
     });
     return;
   }
-  const existing = readPersistedGuestState().savedFirms;
-  writeGuestSavedFirms(mergeSavedFirms(existing, pending.savedFirms));
+  // Pending holds the full intended guest snapshot after any mutation.
+  // Writing that snapshot keeps existing order and applies unsaves.
+  writeGuestSavedFirms(pending.savedFirms);
 }
 
 /**

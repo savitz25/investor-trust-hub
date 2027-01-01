@@ -63,8 +63,7 @@ export function clearGuestOwnerLabels(): void {
   }
 }
 
-export function readGuestSavedFirms(): SavedFirm[] {
-  if (identityWritesHeld()) return readPendingSavedFirms() ?? [];
+function persistedGuestSavedFirms(): SavedFirm[] {
   const local = store();
   if (!local) return [];
   try {
@@ -72,6 +71,12 @@ export function readGuestSavedFirms(): SavedFirm[] {
   } catch {
     return [];
   }
+}
+
+export function readGuestSavedFirms(): SavedFirm[] {
+  const persisted = persistedGuestSavedFirms();
+  if (!identityWritesHeld()) return persisted;
+  return readPendingSavedFirms() ?? persisted;
 }
 
 export function readAccountSavedFirms(accountId: string): SavedFirm[] {
@@ -130,11 +135,10 @@ export function writeAccountSavedFirms(accountId: string, rows: SavedFirm[]): bo
 }
 
 export function readGuestState(): MyInvestorState {
-  const held = identityWritesHeld();
   return {
     version: 1,
-    savedFirms: held ? [] : parseSavedFirms(store()?.getItem(SAVED_FIRMS_GUEST_KEY) ?? null),
-    owner: held ? undefined : readGuestOwner(),
+    savedFirms: readGuestSavedFirms(),
+    owner: readGuestOwner(),
     updatedAt: '',
   };
 }

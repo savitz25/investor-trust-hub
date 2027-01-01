@@ -10,9 +10,8 @@ import {
   presentInvestorAccountActivity,
   type ActivityMetric,
 } from '@/lib/my-investor/account-activity';
-import { rememberReleasedAccount } from '@/lib/my-investor/account-tab';
-import { clearAccountPartition, isOpaqueAccountId } from '@/lib/my-investor/device-partition';
-import { bumpAccountEpoch } from '@/lib/my-investor/plan-owner';
+import { rememberReleasedAccount, releaseAccountPartition } from '@/lib/my-investor/account-tab';
+import { isOpaqueAccountId } from '@/lib/my-investor/device-partition';
 import { loadState } from '@/lib/my-investor/storage';
 import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
 
@@ -66,9 +65,7 @@ export function AccountControls() {
       return;
     }
     rememberReleasedAccount(accountId);
-    clearAccountPartition(localStorage, accountId);
-    bumpAccountEpoch();
-    window.dispatchEvent(new Event('ith-my-investor-store'));
+    releaseAccountPartition(accountId);
     setArmed(false);
     setMessage('Research for this account was deleted on this device.');
     setMetrics(presentInvestorAccountActivity(null));

@@ -11,7 +11,12 @@ import {
   activeAccountPartition,
   controlStorageKey,
 } from './device-partition';
-import { identityWritesHeld } from './pending-writes';
+import {
+  identityWritesHeld,
+  queuePendingParentOps,
+  readPendingParentOps,
+  takePendingParentOps,
+} from './pending-writes';
 import {
   isFirmSaved,
   removeSavedFirm,
@@ -75,20 +80,21 @@ function pendingKey(): string {
   return accountId ? controlStorageKey(PARENT_PENDING_KEY, accountId) : PARENT_PENDING_KEY;
 }
 
+function isPendingParentOp(row: unknown): row is PendingParentOp {
+  return Boolean(row) &&
+    typeof row === 'object' &&
+    (row as PendingParentOp).namespace === 'sec.crd' &&
+    ((row as PendingParentOp).action === 'save' || (row as PendingParentOp).action === 'unsave') &&
+    typeof (row as PendingParentOp).nativeId === 'string';
+}
+
 function readPending(): PendingParentOp[] {
   if (typeof window === 'undefined') return [];
-  if (identityWritesHeld()) return [];
+  if (identityWritesHeld()) return readPendingParentOps<PendingParentOp>() ?? [];
   try {
     const parsed = JSON.parse(localStorage.getItem(pendingKey()) ?? '[]') as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (row): row is PendingParentOp =>
-        Boolean(row) &&
-        typeof row === 'object' &&
-        (row as PendingParentOp).namespace === 'sec.crd' &&
-        ((row as PendingParentOp).action === 'save' || (row as PendingParentOp).action === 'unsave') &&
-        typeof (row as PendingParentOp).nativeId === 'string',
-    );
+    return parsed.filter(isPendingParentOp);
   } catch {
     return [];
   }
@@ -112,7 +118,10 @@ function queuePending(identity: OfficialFirmSaveIdentity, action: 'save' | 'unsa
     at: new Date().toISOString(),
   });
   try {
-    if (identityWritesHeld()) return { ok: true, action, identity, pendingSync: true, acknowledged: action, watchCreated: false, parentSync: 'off' };
+    if (identityWritesHeld()) {
+      queuePendingParentOps(next);
+      return { ok: true, action, identity, pendingSync: true, acknowledged: action, watchCreated: false, parentSync: 'off' };
+    }
     localStorage.setItem(pendingKey(), JSON.stringify(next));
   } catch {
     return closed('device_save_blocked');
@@ -125,6 +134,18 @@ function parentFor(input: { slug: string; crd?: string | null; kind: SaveFirmInp
   const identity = resolveOfficialFirmIdentity({ slug: input.slug, crd: input.crd });
   if (!identity) return closed('identity_unresolved');
   return queuePending(identity, action);
+}
+
+export function flushPendingParentOps(accountId: string | null): void {
+  const held = takePendingParentOps<PendingParentOp>();
+  if (!held) return;
+  if (typeof window === 'undefined') return;
+  try {
+    const key = accountId ? controlStorageKey(PARENT_PENDING_KEY, accountId) : PARENT_PENDING_KEY;
+    localStorage.setItem(key, JSON.stringify(held.filter(isPendingParentOp)));
+  } catch {
+    // Parent sync stays off. A blocked write leaves the device Save in place.
+  }
 }
 
 /** The device row is written first and stands whatever the parent answer is. */

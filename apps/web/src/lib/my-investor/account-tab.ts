@@ -14,6 +14,8 @@ import {
   markIdentityCheckPending,
 } from '@/lib/my-investor/plan-owner';
 import { flushPendingAccountWrites, setMyInvestorStorageIdentity } from '@/lib/my-investor/storage';
+import { cancelMyInvestorCloudPush } from '@/lib/my-investor/sync';
+import { flushPendingParentOps } from '@/lib/my-investor/parent-adapter';
 
 export { markIdentityCheckFinished, markIdentityCheckPending };
 
@@ -24,11 +26,15 @@ export function handleInvestorAuthIdentity(nextAccountId: string | null): {
 } {
   const previous = activeAccountPartition();
   const next = isOpaqueAccountId(nextAccountId) ? nextAccountId : null;
+  if (previous !== next) {
+    cancelMyInvestorCloudPush();
+    bumpAccountEpoch();
+  }
   const result = setMyInvestorStorageIdentity(next);
-  if (previous !== next) bumpAccountEpoch();
   rememberAccountPartition(next);
   markIdentityCheckFinished();
   flushPendingAccountWrites(next);
+  flushPendingParentOps(next);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('ith-my-investor-store'));
   }
@@ -91,6 +97,7 @@ export function clearReleasedAccountMarker(): void {
 /** Drop the named account key. Guest research is not removed. */
 export function releaseAccountPartition(accountId: string): void {
   if (!isOpaqueAccountId(accountId) || typeof localStorage === 'undefined') return;
+  cancelMyInvestorCloudPush();
   clearAccountPartition(localStorage, accountId);
   bumpAccountEpoch();
   if (typeof window !== 'undefined') {

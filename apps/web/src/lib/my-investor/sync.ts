@@ -153,6 +153,12 @@ export async function pushMyInvestorWorkspace(
 
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 
+export function cancelMyInvestorCloudPush(): void {
+  if (!pushTimer) return;
+  clearTimeout(pushTimer);
+  pushTimer = null;
+}
+
 export function scheduleMyInvestorCloudPush(userId: string, state: MyInvestorState): void {
   if (!userId) return;
   const expectedUserId = userId;

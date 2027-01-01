@@ -28,6 +28,7 @@ import {
 } from '@/lib/my-investor/plan-owner';
 import { getMyInvestorStorageMode, registerMyInvestorCloudPush } from '@/lib/my-investor/storage';
 import {
+  cancelMyInvestorCloudPush,
   pullMyInvestorWorkspace,
   scheduleMyInvestorCloudPush,
   type SyncPullResult,
@@ -165,6 +166,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
 
   const signOutLocal = useCallback(async () => {
     const flight = captureAccountFlight();
+    cancelMyInvestorCloudPush();
     const supabase = createBrowserSupabaseClient();
     await supabase?.auth.signOut();
     if (!accountFlightApplies(flight)) return;
