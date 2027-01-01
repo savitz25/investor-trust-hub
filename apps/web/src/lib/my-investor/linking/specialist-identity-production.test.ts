@@ -302,9 +302,14 @@ test("production redeem provisions through the existing flow and does not read a
     new URL("../../../app/api/specialist-identity/consume/route.ts", import.meta.url),
     "utf8",
   );
+  const complete = readFileSync(new URL("./specialist-identity-complete.ts", import.meta.url), "utf8");
   assert.equal(route.includes("Date.now()"), true);
+  assert.equal(route.includes("request.json()"), true);
+  assert.equal(route.includes("NextResponse.json"), true);
   assert.equal(route.includes("centralSessionExpiresAt"), false);
-  assert.equal(route.includes("issueConsumeSession"), true);
+  assert.equal(route.includes("completeProductionSpecialistConsume"), true);
+  assert.equal(complete.includes("issueConsumeSession"), true);
+  assert.equal(complete.includes("Date.now()"), true);
 });
 
 test("a Move-audience assertion is rejected and the Investor flag is the only linking gate", async () => {
@@ -363,11 +368,13 @@ test("consume and revoke fail closed when the service-role key is missing", () =
     new URL("../../../app/api/specialist-identity/consume/route.ts", import.meta.url),
     "utf8",
   );
+  const complete = readFileSync(new URL("./specialist-identity-complete.ts", import.meta.url), "utf8");
   const revoke = readFileSync(
     new URL("../../../app/api/specialist-identity/revoke/route.ts", import.meta.url),
     "utf8",
   );
-  for (const source of [consume, revoke]) {
+  assert.equal(consume.includes("completeProductionSpecialistConsume"), true);
+  for (const source of [complete, revoke]) {
     assert.equal(source.includes("getServiceRoleSupabaseTarget"), true);
     assert.equal(source.includes("linking_unconfigured"), true);
     assert.equal(source.includes("503"), true);

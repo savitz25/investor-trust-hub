@@ -19,6 +19,7 @@ import {
   maskReplayDomAttribute,
   REPLAY_MASK_TEXT_SELECTOR,
   isDisallowedCampaignPropertyKey,
+  isSensitiveQueryKey,
   sanitizeAnalyticsRequestBody,
   sanitizeAnalyticsUrl,
   sanitizeCaptureResult,
@@ -753,7 +754,16 @@ describe('live PostHog privacy', () => {
     expect(isPosthogAuthPath('/auth/network-handoff')).toBe(true);
     expect(isPosthogAuthPath('/api/auth/magic-link')).toBe(true);
     expect(isPosthogAuthPath('/api/specialist-identity/consume')).toBe(true);
+    expect(isPosthogAuthPath('/api/specialist-identity/begin')).toBe(true);
+    expect(isPosthogAuthPath('/api/specialist-identity/arrive')).toBe(true);
+    expect(isPosthogAuthPath('/my-investor-trust-hub/handoff-error')).toBe(true);
     expect(isPosthogAuthPath('/my-investor-trust-hub')).toBe(false);
+    expect(
+      sanitizeAnalyticsUrl(
+        'https://www.investortrusthub.com/api/specialist-identity/begin?return=ask&nonce=secret-nonce',
+      ),
+    ).toBe('https://www.investortrusthub.com/api/specialist-identity/begin');
+    expect(isSensitiveQueryKey('nonce')).toBe(true);
     const source = readFileSync(path.join(WEB_ROOT, 'src/app/api/analytics/identity/route.ts'), 'utf8');
     expect(source).toMatch(/Cache-Control': 'no-store'/);
     expect(source).toMatch(/analyticsDistinctId/);

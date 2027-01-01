@@ -238,18 +238,27 @@ test("consume route issues a session only after a successful redeem", () => {
     new URL("../../../app/api/specialist-identity/consume/route.ts", import.meta.url),
     "utf8",
   );
-  assert.equal(route.includes("issueConsumeSession"), true);
-  assert.equal(route.includes("productionSessionIssuePorts"), true);
-  assert.equal(route.includes("consumeSetCookies"), true);
-  assert.equal(route.includes("requestCookieNames"), true);
+  const complete = readFileSync(new URL("./specialist-identity-complete.ts", import.meta.url), "utf8");
+  assert.equal(route.includes("completeProductionSpecialistConsume"), true);
+  assert.equal(route.includes("request.json()"), true);
+  assert.equal(route.includes("NextResponse.json"), true);
   assert.equal(route.includes("Date.now()"), true);
   assert.equal(route.includes("centralSessionExpiresAt"), false);
   assert.equal(route.includes("specialist-identity-test-only-key"), false);
-  assert.match(route, /if \(result\.status !== 200\)/);
-  assert.match(route, /if \(!issued\.issued\)/);
-  const failureReturn = route.indexOf("if (result.status !== 200)");
-  const applyIndex = route.indexOf("consumeSetCookies({");
+  assert.match(route, /if \(completed\.status !== 200\)/);
+  const failureReturn = route.indexOf("if (completed.status !== 200)");
+  const applyIndex = route.indexOf("completed.cookies");
   assert.equal(failureReturn >= 0 && applyIndex > failureReturn, true);
+  assert.equal(complete.includes("issueConsumeSession"), true);
+  assert.equal(complete.includes("productionSessionIssuePorts"), true);
+  assert.equal(complete.includes("consumeSetCookies"), true);
+  assert.equal(complete.includes("requestCookieNames"), true);
+  assert.equal(complete.includes("Date.now()"), true);
+  assert.match(complete, /if \(result\.status !== 200\)/);
+  assert.match(complete, /if \(!issued\.issued\)/);
+  const completeFailure = complete.indexOf("if (result.status !== 200)");
+  const completeApply = complete.indexOf("consumeSetCookies({");
+  assert.equal(completeFailure >= 0 && completeApply > completeFailure, true);
 });
 
 test("consume route expires Account A unchunked auth-token when Account B is chunked", () => {

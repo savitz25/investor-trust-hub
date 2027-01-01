@@ -153,6 +153,9 @@ export function isPosthogAuthPath(pathname: string | null | undefined): boolean 
   if (path === '/auth/network-handoff' || path.startsWith('/auth/network-handoff/')) return true;
   if (path.startsWith('/api/auth/')) return true;
   if (path.startsWith('/api/specialist-identity/')) return true;
+  if (path === '/my-investor-trust-hub/handoff-error' || path.startsWith('/my-investor-trust-hub/handoff-error/')) {
+    return true;
+  }
   return false;
 }
 
