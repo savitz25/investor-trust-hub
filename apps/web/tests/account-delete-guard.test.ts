@@ -12,11 +12,13 @@ import {
 } from '@/lib/my-investor/storage';
 import {
   myInvestorCloudPushesBlocked,
-  prepareInvestorAccountDelete,
   resetMyInvestorCloudPushGate,
   scheduleMyInvestorCloudPush,
 } from '@/lib/my-investor/sync';
-import { investorDeleteFailureMessage } from '@/lib/my-investor/account-delete';
+import {
+  investorDeleteFailureMessage,
+  runInvestorAccountDelete,
+} from '@/lib/my-investor/account-delete';
 import { FIRM_A, FIRM_B, installAccountMemory } from './account-memory';
 
 const ACCOUNT_A = '11111111-1111-4111-8111-111111111111';
@@ -320,7 +322,7 @@ describe('workspace delete guard', () => {
     const { deleteInvestorAccountAction } = await import('@/actions/account');
     const before = structuredClone(cloud.row);
     adminState.configured = false;
-    const deleted = await deleteInvestorAccountAction(ACCOUNT_A);
+    const deleted = await runInvestorAccountDelete(ACCOUNT_A, deleteInvestorAccountAction);
     expect(deleted).toEqual({ ok: false, error: 'service_role_unconfigured' });
     expect(cloud.row).toEqual(before);
     expect(cloud.deleteRpcCalls).toBe(0);
@@ -335,7 +337,7 @@ describe('workspace delete guard', () => {
     const { deleteInvestorAccountAction } = await import('@/actions/account');
     const before = structuredClone(cloud.row);
     adminState.valid = false;
-    const deleted = await deleteInvestorAccountAction(ACCOUNT_A);
+    const deleted = await runInvestorAccountDelete(ACCOUNT_A, deleteInvestorAccountAction);
     expect(deleted).toEqual({ ok: false, error: 'service_role_unconfigured' });
     expect(cloud.row).toEqual(before);
     expect(cloud.deleteRpcCalls).toBe(0);
@@ -354,15 +356,14 @@ describe('workspace delete guard', () => {
     saveFirm(FIRM_A);
 
     gate3.failAt = 'auth';
-    await prepareInvestorAccountDelete();
-    const deleted = await deleteInvestorAccountAction(ACCOUNT_A);
+    const deleted = await runInvestorAccountDelete(ACCOUNT_A, deleteInvestorAccountAction);
     expect(deleted).toEqual({ ok: false, error: 'delete_partial' });
     expect(gate3.identityTombstoned).toBe(true);
     expect(gate3.authDeleted).toBe(false);
     expect(cloud.row?.deleted_at).toBe(serverNow());
     expect(cloud.row?.deletion_generation).toBe(1);
     expect(myInvestorCloudPushesBlocked()).toBe(true);
-    expect(investorDeleteFailureMessage('delete_partial')).toBe(
+    expect(investorDeleteFailureMessage(deleted.ok ? undefined : deleted.error)).toBe(
       'Research for this account was marked deleted, but the sign-in identity was not fully removed.',
     );
 
@@ -376,7 +377,8 @@ describe('workspace delete guard', () => {
 
     saveFirm(FIRM_B);
     await vi.advanceTimersByTimeAsync(800);
-    expect(myInvestorCloudPushesBlocked()).toBe(false);
+    expect(cloud.row?.deleted_at).toBe(serverNow());
+    expect(cloud.row?.payload).toEqual({});
     vi.useRealTimers();
   });
 
@@ -385,7 +387,7 @@ describe('workspace delete guard', () => {
       '@/actions/account'
     );
     gate3.failAt = 'tombstone';
-    const deleted = await deleteInvestorAccountAction(ACCOUNT_A);
+    const deleted = await runInvestorAccountDelete(ACCOUNT_A, deleteInvestorAccountAction);
     expect(deleted).toEqual({ ok: false, error: 'delete_partial' });
     expect(gate3.savedDeleted).toBe(false);
     expect(cloud.row?.deleted_at).toBe(serverNow());

@@ -15,7 +15,7 @@ export const IDENTITY_TOMBSTONE_RPC_REQUIRED = "identity_tombstone_rpc_required"
  * already bumped deletion_generation and set deleted_at. Deleting the row here
  * would drop that marker and let a later insert recreate the workspace.
  */
-export const SAVED_DELETE_TARGETS = [] as const;
+export const SAVED_DELETE_TARGETS: ReadonlyArray<readonly [string, string]> = [];
 
 export type IdentityMethod = "verified_ownership" | "new_specialist_account";
 
