@@ -1,8 +1,9 @@
 'use client';
 
-import { analyticsEnvironment, shouldEnablePosthog } from './environment';
-import { getPosthogBrowser } from './posthog-browser';
+import { analyticsEnvironment, isPosthogExcludedPath, shouldEnablePosthog } from './environment';
+import { getPosthogBrowser, peekPosthogBrowser } from './posthog-browser';
 import {
+  analyticsDistinctId,
   boundedCapabilityState,
   boundedResultCount,
   boundedStateToken,
@@ -61,6 +62,7 @@ export function captureTrustEvent(
 ): void {
   try {
     if (!shouldEnablePosthog()) return;
+    if (typeof window !== 'undefined' && isPosthogExcludedPath(window.location.pathname)) return;
     const payload = prepareTrustProperties(properties);
     void getPosthogBrowser()
       .then((posthog) => {
@@ -77,17 +79,25 @@ export function captureTrustEvent(
   }
 }
 
-let lastPageviewPath = '';
+let lastPageviewKey = '';
+
+/** In-memory pageview dedupe key: the full location without the hash. Never sent to PostHog. */
+export function pageviewDedupeKey(pathname: string, href?: string): string {
+  return (href || pathname || '/').split('#')[0] || '/';
+}
 
 export function captureSanitizedPageview(pathname: string, href?: string): void {
   try {
+    if (isPosthogExcludedPath(pathname)) return;
     const path = sanitizePathname(pathname);
-    if (lastPageviewPath === path) return;
-    lastPageviewPath = path;
+    const current = sanitizeAnalyticsUrl(href || pathname) || path;
+    const dedupeKey = pageviewDedupeKey(pathname, href);
+    if (lastPageviewKey === dedupeKey) return;
+    lastPageviewKey = dedupeKey;
     captureTrustEvent('$pageview', {
       surface: 'app_router' satisfies TrustHubSurface,
       $pathname: path,
-      $current_url: href || pathname,
+      $current_url: current,
     });
   } catch {
     // ignore
@@ -95,5 +105,64 @@ export function captureSanitizedPageview(pathname: string, href?: string): void 
 }
 
 export function resetPageviewDedupeForTests(): void {
-  lastPageviewPath = '';
+  lastPageviewKey = '';
+}
+
+export type PosthogIdentityClient = {
+  identify: (distinctId: string, properties?: Record<string, string>) => void;
+  reset: () => void;
+  _isIdentified?: () => boolean;
+};
+
+/**
+ * Signed-in: identify the opaque account id and the hub only.
+ * Signed-out: reset only when PostHog still has an identified person, so a
+ * guest session is not rotated on every page load.
+ */
+export function syncPosthogIdentity(
+  client: PosthogIdentityClient | null,
+  distinctId: string | null | undefined,
+): 'identified' | 'reset' | 'skipped' {
+  if (!client) return 'skipped';
+  const accountId = analyticsDistinctId(distinctId);
+  if (accountId) {
+    client.identify(accountId, { hub: TRUSTHUB_HUB });
+    return 'identified';
+  }
+  if (client._isIdentified?.()) {
+    client.reset();
+    return 'reset';
+  }
+  return 'skipped';
+}
+
+export function identifyTrustHubUser(distinctId: string | null | undefined): void {
+  try {
+    if (!analyticsDistinctId(distinctId)) return;
+    if (!shouldEnablePosthog()) return;
+    if (typeof window !== 'undefined' && isPosthogExcludedPath(window.location.pathname)) return;
+    void getPosthogBrowser()
+      .then((posthog) => {
+        syncPosthogIdentity(posthog, distinctId);
+      })
+      .catch(() => undefined);
+  } catch {
+    // ignore
+  }
+}
+
+export function resetTrustHubUser(): void {
+  try {
+    if (typeof window !== 'undefined' && isPosthogExcludedPath(window.location.pathname)) {
+      peekPosthogBrowser()?.reset();
+      return;
+    }
+    void getPosthogBrowser()
+      .then((posthog) => {
+        posthog?.reset();
+      })
+      .catch(() => undefined);
+  } catch {
+    // ignore
+  }
 }

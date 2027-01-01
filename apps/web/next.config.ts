@@ -26,11 +26,29 @@ function securityHeaders() {
       supabaseOrigin = '';
     }
   }
+  const posthogHost = process.env.NEXT_PUBLIC_POSTHOG_HOST?.trim();
+  let posthogOrigin = '';
+  if (posthogHost) {
+    try {
+      posthogOrigin = new URL(posthogHost).origin;
+    } catch {
+      posthogOrigin = '';
+    }
+  }
+  const posthogAssetsOrigin = posthogOrigin.includes('://us.i.posthog.com')
+    ? 'https://us-assets.i.posthog.com'
+    : posthogOrigin.includes('://eu.i.posthog.com')
+      ? 'https://eu-assets.i.posthog.com'
+      : '';
+  const connect = ["'self'", supabaseOrigin, posthogOrigin, posthogAssetsOrigin].filter(Boolean).join(' ');
+  const scripts = ["'self'", "'unsafe-inline'", posthogOrigin, posthogAssetsOrigin].filter(Boolean).join(' ');
   return SECURITY_HEADERS.map((header) => {
-    if (header.key !== 'Content-Security-Policy' || !supabaseOrigin) return header;
+    if (header.key !== 'Content-Security-Policy') return header;
     return {
       ...header,
-      value: header.value.replace("connect-src 'self'", `connect-src 'self' ${supabaseOrigin}`),
+      value: header.value
+        .replace("connect-src 'self'", `connect-src ${connect}`)
+        .replace("script-src 'self' 'unsafe-inline'", `script-src ${scripts}`),
     };
   });
 }
