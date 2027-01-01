@@ -96,6 +96,7 @@ export const SENSITIVE_QUERY_KEYS = [
   'error_uri',
   'handoff',
   'identity',
+  'nonce',
   'selected',
   'utm_term',
 ] as const;
@@ -146,7 +147,7 @@ const SDK_SEARCH_PROPERTY_KEYS = new Set([
 
 /** Substring match on the parameter name so variants (authError, id_token) are covered. */
 const SENSITIVE_QUERY_KEY_PATTERN =
-  /token|email|code|password|note|error|handoff|secret|otp|query|question|search|prompt|message|phone|ssn|identity/i;
+  /token|email|code|password|note|error|handoff|secret|otp|query|question|search|prompt|message|phone|ssn|identity|nonce/i;
 
 const FREE_TEXT_VALUE_MAX = 80;
 

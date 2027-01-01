@@ -72,6 +72,14 @@ const nextConfig: NextConfig = {
         source: '/:path*',
         headers: securityHeaders(),
       },
+      {
+        // Ask mint puts the raw nonce on the begin redirect. Do not send it as a referrer.
+        source: '/api/specialist-identity/:path*',
+        headers: [
+          { key: 'Cache-Control', value: 'no-store' },
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+        ],
+      },
     ];
   },
   async redirects() {
