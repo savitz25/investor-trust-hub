@@ -99,14 +99,14 @@ export function AccountControls() {
   }
 
   return (
-    <section className="mt-8 rounded-2xl border border-[var(--ith-border)] bg-white p-5" aria-label="Investor account">
+    <section className="mt-8 rounded-2xl border border-[var(--ith-border)] bg-white p-5" aria-label="Investor account" data-ph-mask>
       <h2 className="font-serif text-xl text-[var(--ith-navy)]">This Investor account</h2>
       <p className="mt-2 text-sm leading-relaxed">
         Export and delete apply to the signed-in account. Guest research on this device stays in
         place. Delete removes this hub workspace and the sign-in identity.
       </p>
       {metrics ? (
-        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm" data-ph-mask>
           {metrics.map((metric) => (
             <li key={metric.id}>
               {metric.label}: {metric.status === 'counted' ? metric.value : 'Unavailable'}

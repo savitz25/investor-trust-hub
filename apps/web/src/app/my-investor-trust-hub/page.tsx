@@ -27,7 +27,9 @@ export default function MyHubPage() {
         <ReturnToMyTrustHub />
       </Suspense>
 
-      <GuestInvestorHq />
+      <div data-ph-mask>
+        <GuestInvestorHq />
+      </div>
 
       <section aria-labelledby="one-account" className="mt-10 rounded-2xl border border-[var(--ith-border)] bg-white p-5">
         <h2 id="one-account" className="font-serif text-xl text-[var(--ith-navy)]">One account: {MY_TRUSTHUB_ACCOUNT_LABEL}</h2>
@@ -39,7 +41,7 @@ export default function MyHubPage() {
 
       <div className="mt-10">
         <ComingSoon title="Not available yet">
-          <ul className="list-disc space-y-1 pl-5">
+          <ul className="list-disc space-y-1 pl-5" data-ph-mask>
             <li>Saved professionals</li>
             <li>Saved portfolio snapshots</li>
             <li>Saved retirement assumptions and scenarios</li>
