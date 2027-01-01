@@ -41,6 +41,7 @@ export const POSTHOG_INIT_CONFIG = {
   capture_heatmaps: false,
   enable_heatmaps: false,
   save_campaign_params: false,
+  custom_campaign_params: [],
   session_recording: {
     maskAllInputs: true,
     maskInputOptions: {
@@ -69,6 +70,7 @@ async function loadPosthog(): Promise<PostHog | null> {
   const posthog = (await import('posthog-js')).default;
   posthog.init(token, {
     ...POSTHOG_INIT_CONFIG,
+    custom_campaign_params: [],
     api_host: posthogHost(),
     respect_dnt: posthogHonorsPrivacySignals(),
     before_send: (event) => {

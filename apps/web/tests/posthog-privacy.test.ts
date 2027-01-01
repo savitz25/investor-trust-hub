@@ -18,6 +18,7 @@ import {
   isReplayEvent,
   maskReplayDomAttribute,
   REPLAY_MASK_TEXT_SELECTOR,
+  isDisallowedCampaignPropertyKey,
   sanitizeAnalyticsRequestBody,
   sanitizeAnalyticsUrl,
   sanitizeCaptureResult,
@@ -304,6 +305,7 @@ describe('autocapture and replay privacy', () => {
     expect(POSTHOG_INIT_CONFIG.capture_heatmaps).toBe(false);
     expect(POSTHOG_INIT_CONFIG.enable_heatmaps).toBe(false);
     expect(POSTHOG_INIT_CONFIG.save_campaign_params).toBe(false);
+    expect(POSTHOG_INIT_CONFIG.custom_campaign_params).toEqual([]);
     const source = readFileSync(path.join(ANALYTICS_DIR, 'posthog-browser.ts'), 'utf8');
     expect(source).toMatch(/disable_session_recording:\s*false/);
     expect(source).toMatch(/maskTextSelector:\s*'\*'/);
@@ -311,6 +313,7 @@ describe('autocapture and replay privacy', () => {
     expect(source).toMatch(/capture_heatmaps:\s*false/);
     expect(source).toMatch(/enable_heatmaps:\s*false/);
     expect(source).toMatch(/save_campaign_params:\s*false/);
+    expect(source).toMatch(/custom_campaign_params:\s*\[\s*\]/);
     expect(source).not.toMatch(/capture_heatmaps\s*:\s*true/);
     expect(source).not.toMatch(/enable_heatmaps\s*:\s*true/);
     expect(source).toMatch(/installAnalyticsTransportGuard/);
@@ -887,6 +890,53 @@ describe('live PostHog privacy', () => {
     expect(event?.$set?.$pathname).toBe('/advisers');
     expect(event?.$set_once?.$initial_referrer).toBe(cleanUrl);
     expect(event?.$set_once?.$initial_pathname).toBe('/advisers');
+    const extracted = sanitizeCaptureResult({
+      event: '$identify',
+      properties: {
+        token: 'phc_test_token',
+        utm_source: 'n',
+        utm_medium: 'e',
+        utm_campaign: 'c',
+        utm_term: 'MARK_term',
+        utm_content: 'MARK_content',
+        gclid: 'MARK_gclid',
+        fbclid: 'MARK_fbclid',
+        msclkid: 'MARK_msclkid',
+        gad_source: 'MARK_gad',
+        ph_keyword: 'MARK_search',
+        $search_engine: 'google',
+        $session_entry_utm_term: 'MARK_term',
+        $session_entry_gclid: 'MARK_gclid',
+        $session_entry_ph_keyword: 'MARK_search',
+        $set: { utm_source: 'n', utm_term: 'MARK_term', gclid: 'MARK_gclid' },
+        $set_once: {
+          utm_campaign: 'c',
+          $initial_utm_term: 'MARK_term',
+          $initial_fbclid: 'MARK_fbclid',
+          $initial_ph_keyword: 'MARK_search',
+          initial_msclkid: 'MARK_msclkid',
+        },
+      },
+      $set: { utm_medium: 'e', mc_cid: 'MARK_mc' },
+      $set_once: { $initial_utm_source: 'n', twclid: 'MARK_tw' },
+    });
+    expect(extracted?.properties?.utm_source).toBe('n');
+    expect(extracted?.properties?.utm_medium).toBe('e');
+    expect(extracted?.properties?.utm_campaign).toBe('c');
+    expect(extracted?.properties?.utm_term).toBeUndefined();
+    expect(extracted?.properties?.gclid).toBeUndefined();
+    expect(extracted?.properties?.ph_keyword).toBeUndefined();
+    expect(extracted?.properties?.$session_entry_utm_term).toBeUndefined();
+    expect((extracted?.properties?.$set as Record<string, unknown>).utm_source).toBe('n');
+    expect((extracted?.properties?.$set as Record<string, unknown>).utm_term).toBeUndefined();
+    expect((extracted?.properties?.$set_once as Record<string, unknown>).$initial_utm_term).toBeUndefined();
+    expect(extracted?.$set?.utm_medium).toBe('e');
+    expect(extracted?.$set?.mc_cid).toBeUndefined();
+    expect(extracted?.$set_once?.$initial_utm_source).toBeUndefined();
+    expect(isDisallowedCampaignPropertyKey('$initial_utm_source')).toBe(true);
+    expect(isDisallowedCampaignPropertyKey('utm_source')).toBe(false);
+    const extractedJson = JSON.stringify(extracted);
+    expect(extractedJson).not.toMatch(/MARK_|utm_term|utm_content|gclid|fbclid|msclkid|ph_keyword|\$search_engine/);
     const eventJson = JSON.stringify(event);
     expect(eventJson).not.toMatch(/state=FL|firmtype=ria|raum=5m|page=2|utm_term=x|gclid=abc|#x/);
 

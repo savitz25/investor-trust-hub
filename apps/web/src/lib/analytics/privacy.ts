@@ -103,6 +103,47 @@ export const SENSITIVE_QUERY_KEYS = [
 /** Campaign ids that may remain on analytics URLs. Exact names only. */
 const ALLOWED_CAMPAIGN_QUERY_KEYS = new Set(['utm_source', 'utm_medium', 'utm_campaign']);
 
+/**
+ * Click IDs and campaign keys posthog-js 1.447.7 copies out of the URL.
+ * Source: @posthog/browser-common event-utils CAMPAIGN_PARAMS and PERSONAL_DATA_CAMPAIGN_PARAMS.
+ */
+const SDK_CAMPAIGN_PROPERTY_KEYS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'gad_source',
+  'mc_cid',
+  'gclid',
+  'gclsrc',
+  'dclid',
+  'gbraid',
+  'wbraid',
+  'fbclid',
+  'msclkid',
+  'twclid',
+  'li_fat_id',
+  'igshid',
+  'ttclid',
+  'rdt_cid',
+  'epik',
+  'qclid',
+  'sccid',
+  'oppref',
+  'bfcid',
+  'irclid',
+  '_kx',
+]);
+
+/** Referrer search properties posthog-js writes even when campaign saving is off. */
+const SDK_SEARCH_PROPERTY_KEYS = new Set([
+  'search_engine',
+  'ph_keyword',
+  'search_query',
+  'keyword',
+]);
+
 /** Substring match on the parameter name so variants (authError, id_token) are covered. */
 const SENSITIVE_QUERY_KEY_PATTERN =
   /token|email|code|password|note|error|handoff|secret|otp|query|question|search|prompt|message|phone|ssn|identity/i;
@@ -734,6 +775,48 @@ function stripAutocaptureText(properties: Record<string, unknown>): void {
   }
 }
 
+function campaignPropertyBase(key: string): string {
+  let base = key.trim();
+  if (base.startsWith('$')) base = base.slice(1);
+  let stripped = true;
+  while (stripped) {
+    stripped = false;
+    if (base.startsWith('initial_')) {
+      base = base.slice('initial_'.length);
+      stripped = true;
+    } else if (base.startsWith('session_entry_')) {
+      base = base.slice('session_entry_'.length);
+      stripped = true;
+    }
+  }
+  return base.toLowerCase();
+}
+
+/** Bare utm_source, utm_medium, and utm_campaign only. Prefixed SDK copies are not kept. */
+export function isAllowedCampaignPropertyKey(key: string): boolean {
+  return ALLOWED_CAMPAIGN_QUERY_KEYS.has(key);
+}
+
+export function isDisallowedCampaignPropertyKey(key: string): boolean {
+  if (isAllowedCampaignPropertyKey(key)) return false;
+  const base = campaignPropertyBase(key);
+  if (base.startsWith('utm_')) return true;
+  if (SDK_CAMPAIGN_PROPERTY_KEYS.has(base)) return true;
+  if (SDK_SEARCH_PROPERTY_KEYS.has(base)) return true;
+  return false;
+}
+
+function stripDisallowedCampaignProperties(bag: Record<string, unknown>): void {
+  for (const key of Object.keys(bag)) {
+    if (isAllowedCampaignPropertyKey(key)) {
+      const value = bag[key];
+      if (typeof value !== 'string' || !campaignQueryValueIsSafe(value)) delete bag[key];
+      continue;
+    }
+    if (isDisallowedCampaignPropertyKey(key)) delete bag[key];
+  }
+}
+
 function sanitizeUrlProperties(target: Record<string, unknown>): void {
   for (const key of PAGE_URL_PROPERTY_KEYS) {
     if (typeof target[key] === 'string') target[key] = sanitizeAnalyticsUrl(target[key] as string);
@@ -741,6 +824,7 @@ function sanitizeUrlProperties(target: Record<string, unknown>): void {
   for (const key of PATHNAME_PROPERTY_KEYS) {
     if (typeof target[key] === 'string') target[key] = sanitizePathname(target[key] as string);
   }
+  stripDisallowedCampaignProperties(target);
 }
 
 function deleteForbiddenKeys(properties: Record<string, unknown>): void {
@@ -1229,6 +1313,11 @@ function sanitizeOutboundValue(
         continue;
       }
       if ((where === 'person' || !childKey.startsWith('$')) && isSensitiveAnalyticsPropertyKey(childKey)) continue;
+      if (isDisallowedCampaignPropertyKey(childKey)) continue;
+      if (isAllowedCampaignPropertyKey(childKey)) {
+        if (typeof child === 'string' && campaignQueryValueIsSafe(child)) out[childKey] = child;
+        continue;
+      }
       if (childKey === '$elements_chain' && typeof child === 'string') {
         out[childKey] = stripElementsChainUrls(stripElementsChainText(child));
         continue;
