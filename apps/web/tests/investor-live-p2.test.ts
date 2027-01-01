@@ -136,6 +136,7 @@ describe('JQA 001/002 auth error params', () => {
     expect(hq).toContain('Send a new sign-in link');
     expect(hq).toContain('stripInvestorAuthParams');
     expect(hq).toContain('investorAuthLinkFailed');
+    expect(hq).toContain('hashchange');
   });
 });
 

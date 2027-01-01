@@ -29,11 +29,23 @@ export function GuestInvestorHq() {
   );
 
   useEffect(() => {
-    const failed = investorAuthLinkFailed(window.location.search, window.location.hash);
-    if (!failed) return;
-    setAuthLinkFailed(true);
-    const next = stripInvestorAuthParams(window.location.href);
-    window.history.replaceState(window.history.state, '', next);
+    function applyAuthErrorFromUrl() {
+      const failed = investorAuthLinkFailed(window.location.search, window.location.hash);
+      if (!failed) return;
+      setAuthLinkFailed(true);
+      const next = stripInvestorAuthParams(window.location.href);
+      window.history.replaceState(window.history.state, '', next);
+    }
+
+    applyAuthErrorFromUrl();
+    const retry = window.setTimeout(applyAuthErrorFromUrl, 0);
+    window.addEventListener('hashchange', applyAuthErrorFromUrl);
+    window.addEventListener('popstate', applyAuthErrorFromUrl);
+    return () => {
+      window.clearTimeout(retry);
+      window.removeEventListener('hashchange', applyAuthErrorFromUrl);
+      window.removeEventListener('popstate', applyAuthErrorFromUrl);
+    };
   }, []);
 
   async function onMagicLink(event: FormEvent) {
