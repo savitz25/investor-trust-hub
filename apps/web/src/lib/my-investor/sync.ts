@@ -6,7 +6,7 @@
  * Last-writer-wins uses persisted account updatedAt values. Reads never stamp now.
  */
 
-import { cloudTableAbsent, workspaceEligibleForCloud } from '@/lib/my-investor/account-upload';
+import { cloudRpcAbsent, cloudTableAbsent, workspaceEligibleForCloud } from '@/lib/my-investor/account-upload';
 import { activeAccountPartition, isOpaqueAccountId } from '@/lib/my-investor/device-partition';
 import { bumpAccountEpoch, readAccountEpoch } from '@/lib/my-investor/plan-owner';
 import {
@@ -15,22 +15,23 @@ import {
   isMyInvestorStateEmpty,
   loadState,
   replaceStateFromRemote,
+  wipeAccountWorkspaceAfterTombstone,
 } from '@/lib/my-investor/storage';
 import { parseSavedFirms, WORKSPACE_TABLE, type MyInvestorState } from '@/lib/my-investor/types';
 import {
-  isWorkspaceTombstone,
-  workspaceGeneration,
+  workspaceRowDeleted,
+  workspaceRowGeneration,
 } from '@/lib/my-investor/workspace-tombstone';
-import { writeAccountGeneration } from '@/lib/my-investor/session-storage';
+import { readAccountDeleted, readAccountGeneration, writeAccountGeneration } from '@/lib/my-investor/session-storage';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { upsertInvestorWorkspaceAction } from '@/actions/account';
 import {
-  allowCloudPushesAfterEdit,
-  blockCloudPushesUntilEdit,
+  beginInvestorDelete,
   clearCloudPushRestoreFlag,
-  cloudPushMayRestoreAfterDelete,
   cloudPushesBlocked,
+  finishInvestorDeleteAttempt,
   resetCloudPushGate,
+  blockCloudPushesUntilEdit,
 } from '@/lib/my-investor/cloud-push-gate';
 
 export type SyncPullResult =
@@ -44,7 +45,7 @@ export type SyncPullResult =
 export type SyncPushResult = 'ok' | 'skipped' | 'error';
 
 function asWorkspacePayload(raw: unknown): MyInvestorState | null {
-  if (!raw || typeof raw !== 'object' || isWorkspaceTombstone(raw)) return null;
+  if (!raw || typeof raw !== 'object') return null;
   const state = raw as MyInvestorState;
   if (!Array.isArray(state.savedFirms)) return null;
   return {
@@ -52,7 +53,7 @@ function asWorkspacePayload(raw: unknown): MyInvestorState | null {
     savedFirms: parseSavedFirms(JSON.stringify(state.savedFirms)),
     owner: state.owner,
     updatedAt: typeof state.updatedAt === 'string' ? state.updatedAt : '',
-    generation: workspaceGeneration(raw),
+    generation: workspaceRowGeneration({ payload: raw }),
   };
 }
 
@@ -62,6 +63,10 @@ function syncFlightStillApplies(expectedUserId: string, epoch: string): boolean 
     activeAccountPartition() === expectedUserId &&
     readAccountEpoch() === epoch
   );
+}
+
+function cloudUnavailable(error: { message?: string; code?: string } | null | undefined): boolean {
+  return cloudTableAbsent(error) || cloudRpcAbsent(error);
 }
 
 export async function pullMyInvestorWorkspace(userId: string): Promise<SyncPullResult> {
@@ -77,26 +82,28 @@ export async function pullMyInvestorWorkspace(userId: string): Promise<SyncPullR
   try {
     const { data, error } = await supabase
       .from(WORKSPACE_TABLE)
-      .select('payload, client_updated_at')
+      .select('payload, client_updated_at, deleted_at, deletion_generation')
       .eq('user_id', expectedUserId)
       .maybeSingle();
 
     if (!syncFlightStillApplies(expectedUserId, epoch)) return 'skipped';
 
     if (error) {
-      if (cloudTableAbsent(error)) return 'skipped';
+      if (cloudUnavailable(error)) return 'skipped';
       return 'error';
     }
 
-    if (isWorkspaceTombstone(data?.payload)) {
-      writeAccountGeneration(expectedUserId, workspaceGeneration(data.payload));
-      return isMyInvestorStateEmpty(loadState()) ? 'empty' : 'kept_local';
+    if (workspaceRowDeleted(data)) {
+      wipeAccountWorkspaceAfterTombstone(expectedUserId, workspaceRowGeneration(data));
+      blockMyInvestorCloudPushes();
+      return 'empty';
     }
 
     const local = loadState();
     const localTs = getStateMaxUpdatedAt(local);
     const remotePayload = data ? asWorkspacePayload(data.payload) : null;
     const remoteTs = typeof data?.client_updated_at === 'string' ? data.client_updated_at : '';
+    if (data) writeAccountGeneration(expectedUserId, workspaceRowGeneration(data));
 
     if (remotePayload?.owner && remotePayload.owner !== expectedUserId) return 'skipped';
 
@@ -138,50 +145,23 @@ async function runMyInvestorWorkspacePush(
 ): Promise<SyncPushResult> {
   if (!isOpaqueAccountId(userId)) return 'skipped';
   if (cloudPushesBlocked() || !syncFlightStillApplies(userId, epoch)) return 'skipped';
-
-  const supabase = createBrowserSupabaseClient();
-  if (!supabase) return 'skipped';
+  if (readAccountDeleted(userId)) return 'skipped';
 
   const payload = state ?? loadState();
   if (!workspaceEligibleForCloud(payload.owner, userId)) return 'skipped';
   if (payload.owner && payload.owner !== userId) return 'skipped';
-  const clientUpdatedAt = getStateMaxUpdatedAt(payload);
-  if (!clientUpdatedAt) return 'skipped';
+  if (!getStateMaxUpdatedAt(payload) && payload.savedFirms.length === 0) return 'skipped';
 
-  let generation = workspaceGeneration(payload);
+  const seenGeneration = readAccountGeneration(userId);
   try {
-    const current = await supabase
-      .from(WORKSPACE_TABLE)
-      .select('payload')
-      .eq('user_id', userId)
-      .maybeSingle();
-    if (current.error) {
-      if (cloudTableAbsent(current.error)) return 'skipped';
-      return 'error';
-    }
-    if (isWorkspaceTombstone(current.data?.payload)) {
-      const tombstoneGeneration = workspaceGeneration(current.data.payload);
-      writeAccountGeneration(userId, tombstoneGeneration);
-      if (generation <= tombstoneGeneration) {
-        if (!cloudPushMayRestoreAfterDelete()) return 'skipped';
-        generation = tombstoneGeneration + 1;
-        writeAccountGeneration(userId, generation);
-      }
-    } else if (current.data?.payload) {
-      generation = Math.max(generation, workspaceGeneration(current.data.payload));
-    }
-
-    const result = await upsertInvestorWorkspaceAction(
-      userId,
-      { ...payload, generation },
-      clientUpdatedAt,
-    );
+    const result = await upsertInvestorWorkspaceAction(userId, payload, seenGeneration, false);
 
     if (cloudPushesBlocked() || !syncFlightStillApplies(userId, epoch)) return 'skipped';
     if (!result.ok) {
       if (result.error === 'workspace_deleted') return 'skipped';
       return 'error';
     }
+    writeAccountGeneration(userId, result.generation);
     clearCloudPushRestoreFlag();
     return 'ok';
   } catch {
@@ -217,10 +197,6 @@ export function blockMyInvestorCloudPushes(): void {
   cancelMyInvestorCloudPush();
 }
 
-export function allowMyInvestorCloudPushesAfterEdit(): void {
-  allowCloudPushesAfterEdit();
-}
-
 export function myInvestorCloudPushesBlocked(): boolean {
   return cloudPushesBlocked();
 }
@@ -231,19 +207,29 @@ export function resetMyInvestorCloudPushGate(): void {
 }
 
 export async function awaitInFlightMyInvestorCloudPushes(): Promise<void> {
-  if (inFlightPushes.size === 0) return;
-  await Promise.allSettled([...inFlightPushes]);
+  while (inFlightPushes.size > 0) {
+    await Promise.allSettled([...inFlightPushes]);
+  }
 }
 
-/** Cancel queued pushes, block new ones, bump the epoch, then wait for any upsert already sent. */
+export function inFlightMyInvestorCloudPushCount(): number {
+  return inFlightPushes.size;
+}
+
+/** Cancel queued pushes, block new ones, bump the epoch, then wait for every upsert already sent. */
 export async function prepareInvestorAccountDelete(): Promise<void> {
-  blockMyInvestorCloudPushes();
+  beginInvestorDelete();
+  cancelMyInvestorCloudPush();
   bumpAccountEpoch();
   await awaitInFlightMyInvestorCloudPushes();
 }
 
+export function finishInvestorAccountDeleteAttempt(): void {
+  finishInvestorDeleteAttempt();
+}
+
 export function scheduleMyInvestorCloudPush(userId: string, state: MyInvestorState): void {
-  if (!userId || cloudPushesBlocked()) return;
+  if (!userId || cloudPushesBlocked() || readAccountDeleted(userId)) return;
   const expectedUserId = userId;
   const epoch = readAccountEpoch();
   if (pushTimer) clearTimeout(pushTimer);

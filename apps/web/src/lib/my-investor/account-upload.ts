@@ -37,12 +37,21 @@ export function cloudTableAbsent(
   error: { message?: string; code?: string } | null | undefined,
 ): boolean {
   if (!error) return false;
-  const message = error.message || '';
-  return (
-    error.code === '42P01' ||
-    error.code === 'PGRST205' ||
-    /does not exist|schema cache|could not find the table/i.test(message)
-  );
+  return error.code === '42P01' || error.code === 'PGRST205';
+}
+
+export function cloudRpcAbsent(
+  error: { message?: string; code?: string } | null | undefined,
+): boolean {
+  if (!error) return false;
+  return error.code === '42883' || error.code === 'PGRST202';
+}
+
+export function cloudDeleteRejected(
+  error: { message?: string; code?: string } | null | undefined,
+): boolean {
+  if (!error) return false;
+  return error.code === 'P0001' || /workspace_deleted/i.test(error.message || '');
 }
 
 /** Unlabelled device research is never uploaded. Guest research is claimed locally first. */

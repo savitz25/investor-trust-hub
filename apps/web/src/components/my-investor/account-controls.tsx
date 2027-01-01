@@ -5,6 +5,7 @@ import {
   deleteInvestorAccountAction,
   exportInvestorAccountAction,
   investorAccountActivityAction,
+  recreateInvestorWorkspaceAction,
 } from '@/actions/account';
 import {
   presentInvestorAccountActivity,
@@ -12,8 +13,13 @@ import {
 } from '@/lib/my-investor/account-activity';
 import { rememberReleasedAccount, releaseAccountPartition } from '@/lib/my-investor/account-tab';
 import { isOpaqueAccountId } from '@/lib/my-investor/device-partition';
-import { loadState } from '@/lib/my-investor/storage';
-import { prepareInvestorAccountDelete } from '@/lib/my-investor/sync';
+import {
+  accountWorkspaceDeleted,
+  loadState,
+  markAccountWorkspaceRecreated,
+} from '@/lib/my-investor/storage';
+import { readAccountGeneration } from '@/lib/my-investor/session-storage';
+import { runInvestorAccountDelete } from '@/lib/my-investor/account-delete';
 import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
 
 export function AccountControls() {
@@ -59,18 +65,37 @@ export function AccountControls() {
 
   async function onDelete() {
     if (!accountId) return;
-    await prepareInvestorAccountDelete();
-    const result = await deleteInvestorAccountAction(accountId);
-    if (!result.ok) {
+    try {
+      const result = await runInvestorAccountDelete(accountId, deleteInvestorAccountAction);
+      if (!result.ok) {
+        setMessage('This account research was not deleted.');
+        setArmed(false);
+        return;
+      }
+      rememberReleasedAccount(accountId);
+      releaseAccountPartition(accountId);
+      setArmed(false);
+      setMessage('Research for this account was deleted on this device.');
+      setMetrics(presentInvestorAccountActivity(null));
+    } catch {
       setMessage('This account research was not deleted.');
       setArmed(false);
+    }
+  }
+
+  async function onRecreate() {
+    if (!accountId) return;
+    const result = await recreateInvestorWorkspaceAction(
+      accountId,
+      loadState(),
+      readAccountGeneration(accountId),
+    );
+    if (!result.ok) {
+      setMessage('A new saved-firm list was not started.');
       return;
     }
-    rememberReleasedAccount(accountId);
-    releaseAccountPartition(accountId);
-    setArmed(false);
-    setMessage('Research for this account was deleted on this device.');
-    setMetrics(presentInvestorAccountActivity(null));
+    markAccountWorkspaceRecreated(accountId, result.generation);
+    setMessage('A new saved-firm list was started for this account.');
   }
 
   return (
@@ -103,6 +128,11 @@ export function AccountControls() {
           </button>
         )}
       </div>
+      {accountWorkspaceDeleted(accountId) ? (
+        <button className="th-btn-secondary mt-4" type="button" onClick={() => void onRecreate()}>
+          Start a new saved-firm list
+        </button>
+      ) : null}
       {message ? <p className="mt-3 text-sm" role="status">{message}</p> : null}
     </section>
   );

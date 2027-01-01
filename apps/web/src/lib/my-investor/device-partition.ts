@@ -77,6 +77,7 @@ export function clearAccountPartition(
   storage.removeItem(accountStorageKey(accountId));
   storage.removeItem(`${accountStorageKey(accountId)}:updatedAt`);
   storage.removeItem(`${accountStorageKey(accountId)}:generation`);
+  storage.removeItem(`${accountStorageKey(accountId)}:deleted`);
   storage.removeItem(accountSavedFirmsKey(accountId));
   storage.removeItem(controlStorageKey(ACCOUNT_OVERFLOW_KEY, accountId));
   storage.removeItem(controlStorageKey(IMPORT_ATTEMPT_KEY, accountId));

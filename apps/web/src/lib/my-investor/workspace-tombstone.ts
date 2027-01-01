@@ -23,8 +23,28 @@ export function workspaceGeneration(payload: unknown): number {
 
 export function isWorkspaceTombstone(payload: unknown): payload is WorkspaceTombstone {
   if (!payload || typeof payload !== 'object') return false;
-  const row = payload as { deleted?: unknown; generation?: unknown; deletedAt?: unknown };
-  return row.deleted === true && workspaceGeneration(payload) > 0 && typeof row.deletedAt === 'string';
+  const row = payload as { deleted?: unknown };
+  return row.deleted === true;
+}
+
+export function workspaceRowDeleted(row: {
+  deleted_at?: unknown;
+  payload?: unknown;
+} | null | undefined): boolean {
+  if (!row) return false;
+  if (typeof row.deleted_at === 'string' && row.deleted_at) return true;
+  return isWorkspaceTombstone(row.payload);
+}
+
+export function workspaceRowGeneration(row: {
+  deletion_generation?: unknown;
+  payload?: unknown;
+} | null | undefined): number {
+  if (!row) return 0;
+  if (typeof row.deletion_generation === 'number' && Number.isInteger(row.deletion_generation)) {
+    return row.deletion_generation >= 0 ? row.deletion_generation : 0;
+  }
+  return workspaceGeneration(row.payload);
 }
 
 export function makeWorkspaceTombstone(

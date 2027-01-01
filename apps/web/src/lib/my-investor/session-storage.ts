@@ -9,6 +9,7 @@ import {
   SAVED_FIRMS_GUEST_KEY,
   SAVED_FIRMS_OWNER_KEY,
   SAVED_MAX,
+  accountDeletedKey,
   accountGenerationKey,
   accountUpdatedAtKey,
   parseSavedFirms,
@@ -140,6 +141,28 @@ export function writeAccountGeneration(accountId: string, generation: number): b
   if (!local || !isOpaqueAccountId(accountId)) return false;
   try {
     local.setItem(accountGenerationKey(accountId), String(workspaceGeneration({ generation })));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readAccountDeleted(accountId: string): boolean {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return false;
+  try {
+    return local.getItem(accountDeletedKey(accountId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeAccountDeleted(accountId: string, deleted: boolean): boolean {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return false;
+  try {
+    if (deleted) local.setItem(accountDeletedKey(accountId), '1');
+    else local.removeItem(accountDeletedKey(accountId));
     return true;
   } catch {
     return false;

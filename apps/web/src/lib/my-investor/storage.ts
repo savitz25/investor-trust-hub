@@ -28,12 +28,15 @@ import { identityWritesHeld, queuePendingSavedFirms, takePendingWrites } from '@
 import { normalizePlanOwner, staleAccountWrite } from '@/lib/my-investor/plan-owner';
 import {
   isGuestStateEmpty,
+  readAccountDeleted,
   readAccountSavedFirms,
   readAccountState,
   readGuestSavedFirms,
   readGuestState,
   readPersistedGuestState,
   removeGuestResearch,
+  writeAccountDeleted,
+  writeAccountGeneration,
   writeAccountSavedFirms,
   writeAccountState,
   writeAccountUpdatedAt,
@@ -42,6 +45,7 @@ import {
 import {
   SAVED_FIRMS_GUEST_KEY,
   SAVED_MAX,
+  accountUpdatedAtKey,
   isSavedFirmRow,
   nowIso,
   parseSavedFirms,
@@ -227,6 +231,40 @@ export function setMyInvestorStorageIdentity(userId: string | null): {
   return { mode: next ? 'signed_in' : 'guest', seededFromGuest };
 }
 
+export function accountWorkspaceDeleted(accountId: string | null = activeUserId): boolean {
+  return Boolean(accountId && readAccountDeleted(accountId));
+}
+
+/** A pulled tombstone clears this device copy. Recreation needs an explicit later action. */
+export function wipeAccountWorkspaceAfterTombstone(accountId: string, generation: number): void {
+  if (!isOpaqueAccountId(accountId) || !isBrowser()) return;
+  writeAccountSavedFirms(accountId, []);
+  writeAccountGeneration(accountId, generation);
+  writeAccountDeleted(accountId, true);
+  try {
+    localStorage.removeItem(accountUpdatedAtKey(accountId));
+    localStorage.setItem(
+      accountStorageKey(accountId),
+      JSON.stringify({
+        version: 1,
+        savedFirms: [],
+        owner: accountId,
+        updatedAt: '',
+        generation,
+      }),
+    );
+  } catch {
+    // The partitioned keys remain the source of truth.
+  }
+  if (activeUserId === accountId) dispatchChange();
+}
+
+export function markAccountWorkspaceRecreated(accountId: string, generation: number): void {
+  if (!isOpaqueAccountId(accountId)) return;
+  writeAccountDeleted(accountId, false);
+  writeAccountGeneration(accountId, generation);
+}
+
 export function replaceStateFromRemote(
   raw: MyInvestorState,
   remoteUpdatedAt: string | undefined,
@@ -289,7 +327,9 @@ export function saveState(
       return { ok: false, error: 'Could not save My Investor on this device.' };
     }
     dispatchChange();
-    if (!opts?.skipCloudPush) allowCloudPushesAfterEdit();
+    if (!opts?.skipCloudPush && activeUserId && !readAccountDeleted(activeUserId)) {
+      allowCloudPushesAfterEdit();
+    }
     if (
       !opts?.skipCloudPush &&
       cloudPushHandler &&
@@ -348,7 +388,7 @@ function writeRows(rows: SavedFirm[]): boolean {
         } catch {
           // The partitioned saved-firms key is the source of truth.
         }
-        allowCloudPushesAfterEdit();
+        if (!readAccountDeleted(accountId)) allowCloudPushesAfterEdit();
         notifyInvestorStoreChange();
       }
       return ok;

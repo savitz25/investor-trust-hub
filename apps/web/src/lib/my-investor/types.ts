@@ -29,6 +29,10 @@ export function accountGenerationKey(userId: string): string {
   return `${myInvestorUserStoreKey(userId)}:generation`;
 }
 
+export function accountDeletedKey(userId: string): string {
+  return `${myInvestorUserStoreKey(userId)}:deleted`;
+}
+
 export function myInvestorUserStoreKey(userId: string): string {
   return `${MY_INVESTOR_STORE_KEY}:user:${userId}`;
 }

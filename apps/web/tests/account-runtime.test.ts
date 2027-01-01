@@ -88,6 +88,9 @@ describe('account runtime', () => {
     expect(failed?.message).toBe('export_read_failed');
     expect(failed?.message.includes('ghjhcxfirxnszfnymdxb')).toBe(false);
     expect(cloudTableAbsent({ code: '42P01', message: 'relation does not exist' })).toBe(true);
+    expect(firstExportReadError([{ label: 'workspace', error: { message: 'relation does not exist' } }])?.message).toBe(
+      'export_read_failed',
+    );
   });
 
   it('failed activity counts are unavailable and never zero', () => {

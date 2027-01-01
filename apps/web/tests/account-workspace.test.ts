@@ -10,6 +10,7 @@ describe('investor account workspace', () => {
     expect(WORKSPACE_TABLE).toBe('my_investor_workspaces');
     expect(cloudTableAbsent({ code: 'PGRST205', message: 'Could not find the table' })).toBe(true);
     expect(cloudTableAbsent({ code: '42P01', message: 'relation does not exist' })).toBe(true);
+    expect(cloudTableAbsent({ message: 'relation does not exist' })).toBe(false);
     const sync = readFileSync(path.join(process.cwd(), 'apps/web/src/lib/my-investor/sync.ts'), 'utf8');
     const types = readFileSync(path.join(process.cwd(), 'apps/web/src/lib/my-investor/types.ts'), 'utf8');
     expect(types).toContain("WORKSPACE_TABLE = 'my_investor_workspaces'");
@@ -52,5 +53,30 @@ describe('investor account workspace', () => {
     expect(create).toContain('Users manage own my_investor workspace');
     expect(rollback).toContain('NOT APPLIED');
     expect(rollback).toContain('DROP TABLE public.my_investor_workspaces');
+  });
+
+  it('keeps the deletion-generation drafts separate and unapplied', () => {
+    const create = readFileSync(
+      path.join(process.cwd(), 'database/drafts/0017-my-investor-workspace-deletion-generation-NOT-APPLIED.sql'),
+      'utf8',
+    );
+    const rollback = readFileSync(
+      path.join(
+        process.cwd(),
+        'database/drafts/ROLLBACK-0017-my-investor-workspace-deletion-generation-NOT-APPLIED.sql',
+      ),
+      'utf8',
+    );
+    expect(create).toContain('NOT APPLIED');
+    expect(create).toContain('deletion_generation');
+    expect(create).toContain('investor_save_workspace');
+    expect(create).toContain('investor_delete_workspace');
+    expect(create).toContain("SET search_path = ''");
+    expect(create).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE public.my_investor_workspaces FROM authenticated, anon');
+    expect(create).toContain('GRANT EXECUTE ON FUNCTION public.investor_save_workspace(jsonb, bigint) TO authenticated');
+    expect(create).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.investor_save_workspace\(jsonb, bigint\) TO anon/);
+    expect(rollback).toContain('NOT APPLIED');
+    expect(rollback).toContain('DROP FUNCTION IF EXISTS public.investor_save_workspace');
+    expect(rollback).toContain('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.my_investor_workspaces TO authenticated');
   });
 });
