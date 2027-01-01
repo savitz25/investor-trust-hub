@@ -15,7 +15,13 @@ import {
 } from '@/lib/my-investor/account-upload';
 import { WORKSPACE_TABLE, type MyInvestorState } from '@/lib/my-investor/types';
 import { workspaceRowDeleted } from '@/lib/my-investor/workspace-tombstone';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { isSupabaseAdminConfigured } from '@/lib/supabase/config';
 import { createClientIfConfigured } from '@/lib/supabase/server';
+import {
+  deleteLinkedConsumerAccount,
+  type LinkedDeletionAdmin,
+} from '@/lib/my-investor/linking/linked-account-deletion';
 
 type Denied = {
   ok: false;
@@ -24,6 +30,8 @@ type Denied = {
     | 'account_mismatch'
     | 'export_read_failed'
     | 'delete_failed'
+    | 'delete_partial'
+    | 'service_role_unconfigured'
     | 'workspace_deleted'
     | 'upsert_failed';
 };
@@ -48,6 +56,25 @@ async function boundSession(
     };
   }
   return { ok: true, userId };
+}
+
+/**
+ * Create and prove the service-role client before any deletion write.
+ * A missing or rejected key fails closed and leaves the workspace untouched.
+ */
+async function validatedDeletionAdmin(
+  userId: string,
+): Promise<LinkedDeletionAdmin | null> {
+  if (!isSupabaseAdminConfigured()) return null;
+  let admin: ReturnType<typeof createAdminClient>;
+  try {
+    admin = createAdminClient();
+  } catch {
+    return null;
+  }
+  const probe = await admin.auth.admin.getUserById(userId);
+  if (probe.error || !probe.data.user || probe.data.user.id !== userId) return null;
+  return admin as unknown as LinkedDeletionAdmin;
 }
 
 export async function exportInvestorAccountAction(
@@ -136,17 +163,36 @@ export async function deleteInvestorAccountAction(
   const supabase = await createClientIfConfigured();
   if (!supabase) return { ok: false, error: 'Sign in required' };
 
+  // Saved-row FKs on auth.users cascade. The specialist-identity FK does not:
+  // consumer_identity_links.investor_user_id is ON DELETE RESTRICT and must stay
+  // that way. The service-role client is created and validated before any
+  // workspace or identity write. investor_delete_workspace then records the
+  // deletion generation. deleteLinkedConsumerAccount tombstones the link before
+  // the auth user delete. The workspace tombstone stays until that cascade.
+  // SQL drafts database/drafts/investor-ask-linking-*-NOT-APPLIED.sql must be
+  // applied before this change is used against a database. This file does not
+  // apply them.
+  const admin = await validatedDeletionAdmin(session.userId);
+  if (!admin) return { ok: false, error: 'service_role_unconfigured' };
+
   const marked = await supabase.rpc('investor_delete_workspace');
-  if (marked.error && (cloudTableAbsent(marked.error) || cloudRpcAbsent(marked.error))) {
-    await markAccountPlanRelease();
-    return { ok: true, cloud: 'absent' };
-  }
-  if (marked.error) {
+  const workspaceAbsent = Boolean(
+    marked.error && (cloudTableAbsent(marked.error) || cloudRpcAbsent(marked.error)),
+  );
+  if (marked.error && !workspaceAbsent) {
     return { ok: false, error: 'delete_failed' };
   }
+
+  const deletedAt = new Date().toISOString();
+  try {
+    await deleteLinkedConsumerAccount(admin, session.userId, deletedAt);
+  } catch {
+    return { ok: false, error: workspaceAbsent ? 'delete_failed' : 'delete_partial' };
+  }
+  await supabase.auth.signOut();
   await markAccountPlanRelease();
   const generation = typeof marked.data === 'number' ? marked.data : undefined;
-  return { ok: true, cloud: 'present', generation };
+  return { ok: true, cloud: workspaceAbsent ? 'absent' : 'present', generation };
 }
 
 export async function investorAccountActivityAction(

@@ -19,7 +19,10 @@ import {
   markAccountWorkspaceRecreated,
 } from '@/lib/my-investor/storage';
 import { readAccountGeneration } from '@/lib/my-investor/session-storage';
-import { runInvestorAccountDelete } from '@/lib/my-investor/account-delete';
+import {
+  investorDeleteFailureMessage,
+  runInvestorAccountDelete,
+} from '@/lib/my-investor/account-delete';
 import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
 
 export function AccountControls() {
@@ -68,17 +71,17 @@ export function AccountControls() {
     try {
       const result = await runInvestorAccountDelete(accountId, deleteInvestorAccountAction);
       if (!result.ok) {
-        setMessage('This account research was not deleted.');
+        setMessage(investorDeleteFailureMessage(result.error));
         setArmed(false);
         return;
       }
       rememberReleasedAccount(accountId);
       releaseAccountPartition(accountId);
       setArmed(false);
-      setMessage('Research for this account was deleted on this device.');
+      setMessage('This account and its research were deleted.');
       setMetrics(presentInvestorAccountActivity(null));
     } catch {
-      setMessage('This account research was not deleted.');
+      setMessage('This account was not deleted.');
       setArmed(false);
     }
   }
@@ -103,7 +106,7 @@ export function AccountControls() {
       <h2 className="font-serif text-xl text-[var(--ith-navy)]">This Investor account</h2>
       <p className="mt-2 text-sm leading-relaxed">
         Export and delete apply to the signed-in account. Guest research on this device stays in
-        place. Delete removes this hub workspace copy. It does not delete the sign-in identity.
+        place. Delete removes this hub workspace and the sign-in identity.
       </p>
       {metrics ? (
         <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">

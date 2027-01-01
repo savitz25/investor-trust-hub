@@ -25,6 +25,9 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|brand/|favicon.ico|icon.svg|icon.png|apple-icon.png|apple-touch-icon.png|opengraph-image).*)',
+    // Keep /api/* on this matcher so updateSession can refresh existing sb-*
+    // cookies. Exclude specialist-identity so consume/revoke never inherit
+    // leftover Account A cookies from middleware refresh.
+    '/((?!_next/static|_next/image|brand/|favicon.ico|icon.svg|icon.png|apple-icon.png|apple-touch-icon.png|opengraph-image|api/specialist-identity(?:/|$)).*)',
   ],
 };

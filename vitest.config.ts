@@ -8,6 +8,8 @@ export default defineConfig({
     include: [
       'packages/**/tests/**/*.test.ts',
       'apps/web/tests/**/*.test.ts',
+      'apps/web/src/lib/my-investor/linking/**/*.test.ts',
+      'apps/web/src/lib/supabase/**/*.test.ts',
     ],
     exclude: ['**/node_modules/**', '**/.next/**'],
   },
@@ -17,6 +19,7 @@ export default defineConfig({
       '@ith/domain': path.resolve(__dirname, 'packages/domain/src/index.ts'),
       '@ith/config': path.resolve(__dirname, 'packages/config/src/index.ts'),
       '@ith/ui': path.resolve(__dirname, 'packages/ui/src/index.ts'),
+      'server-only': path.resolve(__dirname, 'apps/web/scripts/server-only-stub.ts'),
     },
   },
 });

@@ -6,7 +6,8 @@ import { getServiceRoleSupabaseTarget, isSupabaseAdminConfigured } from '@/lib/s
 /**
  * Privileged Supabase client — SERVER ONLY.
  * Bypasses RLS via service_role. Never import in client components.
- * Production currently has no SUPABASE_SERVICE_ROLE_KEY; callers must fail soft.
+ * Production service-role traffic targets Investor canonical ghjhcxfirxnszfnymdxb.
+ * Linking fails closed when SUPABASE_SERVICE_ROLE_KEY is missing.
  */
 export function createAdminClient() {
   const target = getServiceRoleSupabaseTarget();
