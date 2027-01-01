@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { deviceFirstProfileUnsave } from '@/lib/my-investor/parent-adapter';
 import { STORE_EVENT, listSavedFirms, type SavedFirm } from '@/lib/my-investor/storage';
 
-/** Saved firms on this device. Research only: no account, no Watch. */
+/** Saved firms in the current guest or account view. Research only: no Watch. */
 export function SavedFirms() {
   const [rows, setRows] = useState<SavedFirm[] | null>(null);
 
@@ -28,7 +28,7 @@ export function SavedFirms() {
   if (rows.length === 0) {
     return (
       <p className="text-sm leading-relaxed">
-        No saved firms on this device yet. Open a firm from{' '}
+        No saved firms in this view yet. Open a firm from{' '}
         <Link href="/firms" className="font-semibold underline">Firms</Link> and choose Save.
       </p>
     );

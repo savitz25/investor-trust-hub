@@ -1,0 +1,172 @@
+'use client';
+
+import { FormEvent, useState } from 'react';
+import { SavedFirms } from '@/components/my-investor/saved-firms';
+import { AccountControls } from '@/components/my-investor/account-controls';
+import { useMyInvestor } from '@/components/my-investor/my-investor-provider';
+import { saveFirm } from '@/lib/my-investor/storage';
+import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+
+export function GuestInvestorHq() {
+  const { user, loading, configured, missingEnv, workspaceStorage, signOutLocal } = useMyInvestor();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [slug, setSlug] = useState('');
+  const [name, setName] = useState('');
+  const [message, setMessage] = useState<string | null>(
+    configured
+      ? null
+      : `Signed-in accounts need ${missingEnv.join(', ') || 'NEXT_PUBLIC_SUPABASE_URL'}. Guest research stays on this device.`,
+  );
+
+  async function onMagicLink(event: FormEvent) {
+    event.preventDefault();
+    const response = await fetch('/api/auth/magic-link', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, next: '/my-investor-trust-hub' }),
+    });
+    const body = (await response.json()) as { error?: string; missingEnv?: string[] };
+    if (!response.ok) {
+      setMessage(
+        body.missingEnv?.length
+          ? `Sign-in needs ${body.missingEnv.join(', ')}.`
+          : (body.error ?? 'Could not send the sign-in link.'),
+      );
+      return;
+    }
+    setMessage('Check your email for the sign-in link.');
+  }
+
+  async function onPassword(event: FormEvent) {
+    event.preventDefault();
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) {
+      setMessage(`Sign-in needs ${missingEnv.join(', ')}.`);
+      return;
+    }
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    setMessage(error ? 'Could not sign in.' : 'Signed in.');
+  }
+
+  return (
+    <div>
+      <p className="text-sm text-slate-700">
+        {loading
+          ? 'Checking this browser for a signed-in account.'
+          : user
+            ? 'Signed in. Research for this account stays on this account key.'
+            : 'Guest mode. Research stays on this device.'}
+      </p>
+      <p className="mt-2 text-sm text-slate-700">
+        Sync status: {workspaceStorage.syncStatus}. Cloud sync stays on this device when the
+        workspace table is missing.
+      </p>
+      {!configured ? (
+        <p className="mt-2 text-sm" role="status">
+          Guest mode is on because these environment names are missing:{' '}
+          {missingEnv.join(', ') || 'NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY'}.
+        </p>
+      ) : null}
+
+      <section aria-labelledby="saved-firms" className="mt-6">
+        <h2 id="saved-firms" className="font-serif text-2xl text-[var(--ith-navy)]">Saved firms</h2>
+        <p className="mt-2 text-sm text-slate-700">
+          Saved firms are research only. Saving does not create a Watch and does not contact a firm.
+        </p>
+        <div className="mt-4">
+          <SavedFirms />
+        </div>
+        <form
+          className="mt-4 space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const outcome = saveFirm({
+              slug: slug.trim(),
+              name: name.trim() || slug.trim(),
+              crd: null,
+              kind: 'official_firm',
+            });
+            setMessage(outcome.ok ? 'Saved on this device.' : outcome.error);
+          }}
+        >
+          <label className="block text-sm" htmlFor="investor-save-slug">
+            Firm slug
+            <input
+              id="investor-save-slug"
+              name="slug"
+              className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
+              value={slug}
+              onChange={(event) => setSlug(event.target.value)}
+            />
+          </label>
+          <label className="block text-sm" htmlFor="investor-save-name">
+            Firm name
+            <input
+              id="investor-save-name"
+              name="name"
+              className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <button className="th-btn-secondary" type="submit">
+            Save firm
+          </button>
+        </form>
+      </section>
+
+      {user ? (
+        <>
+          <AccountControls />
+          <button
+            className="th-btn-secondary mt-4"
+            type="button"
+            onClick={() => void signOutLocal()}
+          >
+            Sign out
+          </button>
+        </>
+      ) : (
+        <form className="mt-6 space-y-3" onSubmit={(event) => void onMagicLink(event)}>
+          <label className="block text-sm" htmlFor="investor-account-email">
+            Email
+            <input
+              id="investor-account-email"
+              name="email"
+              type="email"
+              autoComplete="username"
+              className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+            />
+          </label>
+          <button className="th-btn-primary" type="submit" disabled={!configured}>
+            Email a sign-in link
+          </button>
+          <label className="block text-sm" htmlFor="investor-account-password">
+            Password
+            <input
+              id="investor-account-password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              className="mt-1 block w-full rounded-lg border border-[var(--ith-border)] px-3 py-2"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </label>
+          <button
+            className="th-btn-secondary"
+            type="button"
+            disabled={!configured}
+            onClick={(event) => void onPassword(event)}
+          >
+            Sign in
+          </button>
+        </form>
+      )}
+      {message ? <p className="mt-3 text-sm" role="status">{message}</p> : null}
+    </div>
+  );
+}

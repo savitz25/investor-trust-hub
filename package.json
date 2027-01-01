@@ -25,6 +25,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:pa-rel-001": "node --experimental-strip-types --test apps/web/src/lib/pa-rel-001.test.ts",
     "test": "vitest run",
+    "test:my-investor": "vitest run apps/web/tests/shared-browser-privacy.test.ts apps/web/tests/account-runtime.test.ts apps/web/tests/account-workspace.test.ts apps/web/tests/account-sync.test.ts apps/web/tests/central-return.test.ts apps/web/tests/dashboard-viewer.test.ts apps/web/tests/network-handoff-health.test.ts apps/web/tests/supabase-config.test.ts apps/web/tests/auth-constants.test.ts",
     "check:inv-cap-001": "vitest run packages/domain/tests/investor-specialist-execution-v2.test.ts apps/web/tests/inv-cap-001-static.test.ts packages/domain/tests/investor-ask.test.ts",
     "check:th-search-001f": "vitest run apps/web/tests/th-search-001f.test.ts packages/domain/tests/investor-ask.test.ts packages/domain/tests/investor-specialist-execution-v2.test.ts",
     "check:inv-cust-cap-001": "vitest run packages/domain/tests/investor-customer-claim-validation-v1.test.ts apps/web/tests/inv-cust-cap-001-static.test.ts",

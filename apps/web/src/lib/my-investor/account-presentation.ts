@@ -1,8 +1,8 @@
 /**
  * One-account presentation for InvestorTrustHub.
  * My TrustHub is the account (on Ask). My Investor is this hub's specialist
- * workspace. Investor never had its own consumer account, and this does not
- * add one. The entry is a plain link; it does not start parent sync.
+ * workspace. Optional hub sign-in keeps one account's research apart on a
+ * shared browser. Linking and parent sync stay off.
  */
 
 export const MY_TRUSTHUB_ACCOUNT_LABEL = 'My TrustHub';
@@ -24,4 +24,4 @@ export function profileSaveLabel(saved: boolean): typeof PROFILE_SAVE_LABEL | ty
 }
 
 export const ONE_ACCOUNT_COPY =
-  'My TrustHub is your account across the TrustHub network. My Investor keeps your investor research on this device. Saving a firm does not create a Watch, and InvestorTrustHub does not ask you to open a separate account.';
+  'My TrustHub is your account across the TrustHub network. My Investor keeps this account\'s investor research apart from the next person on a shared browser. Saving a firm does not create a Watch.';

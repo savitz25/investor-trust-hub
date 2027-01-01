@@ -1,6 +1,8 @@
 import { ComingSoon } from '@ith/ui';
+import { Suspense } from 'react';
 import { PageShell } from '@/components/page-shell';
-import { SavedFirms } from '@/components/my-investor/saved-firms';
+import { GuestInvestorHq } from '@/components/my-investor/guest-investor-hq';
+import { ReturnToMyTrustHub } from '@/components/my-investor/return-to-my-trusthub';
 import {
   MY_TRUSTHUB_ACCOUNT_ENTRY_HREF,
   MY_TRUSTHUB_ACCOUNT_LABEL,
@@ -19,17 +21,13 @@ export default function MyHubPage() {
     <PageShell
       eyebrow="Specialist workspace"
       title="My Investor"
-      lead="Your investor research on this device. Saved firms stay in this browser. InvestorTrustHub does not request brokerage credentials."
+      lead="Your investor research on this device. Saved firms stay in this browser. Signing in keeps that account's research apart from the next person on a shared browser. InvestorTrustHub does not request brokerage credentials."
     >
-      <section aria-labelledby="saved-firms">
-        <h2 id="saved-firms" className="font-serif text-2xl text-[var(--ith-navy)]">Saved firms</h2>
-        <p className="mt-2 text-sm text-slate-700">
-          Saved firms are research only. Saving does not create a Watch and does not contact a firm.
-        </p>
-        <div className="mt-4">
-          <SavedFirms />
-        </div>
-      </section>
+      <Suspense fallback={null}>
+        <ReturnToMyTrustHub />
+      </Suspense>
+
+      <GuestInvestorHq />
 
       <section aria-labelledby="one-account" className="mt-10 rounded-2xl border border-[var(--ith-border)] bg-white p-5">
         <h2 id="one-account" className="font-serif text-xl text-[var(--ith-navy)]">One account: {MY_TRUSTHUB_ACCOUNT_LABEL}</h2>

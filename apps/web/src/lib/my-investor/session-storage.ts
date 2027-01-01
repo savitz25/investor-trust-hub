@@ -1,0 +1,182 @@
+/**
+ * Guest keys stay in their existing Investor formats.
+ * Signed-in copies live on `{guestKey}:user:{uuid}`.
+ * Guest owner labels live on `{guestKey}:owner` and are written only after the
+ * identity check finishes, so existing unlabelled research stays unlabelled.
+ */
+
+import {
+  SAVED_FIRMS_GUEST_KEY,
+  SAVED_FIRMS_OWNER_KEY,
+  SAVED_MAX,
+  accountUpdatedAtKey,
+  parseSavedFirms,
+  type MyInvestorState,
+  type SavedFirm,
+} from '@/lib/my-investor/types';
+import {
+  accountSavedFirmsKey,
+  activeAccountPartition,
+  isOpaqueAccountId,
+} from '@/lib/my-investor/device-partition';
+import { identityCheckFinished, normalizePlanOwner } from '@/lib/my-investor/plan-owner';
+import { identityWritesHeld, readPendingSavedFirms } from '@/lib/my-investor/pending-writes';
+
+function isBrowser(): boolean {
+  return typeof window !== 'undefined' || typeof localStorage !== 'undefined';
+}
+
+function store(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readGuestOwner(): string | undefined {
+  const local = store();
+  if (!local) return undefined;
+  try {
+    return normalizePlanOwner(local.getItem(SAVED_FIRMS_OWNER_KEY));
+  } catch {
+    return undefined;
+  }
+}
+
+export function stampGuestOwner(): void {
+  if (!store() || activeAccountPartition() || !identityCheckFinished()) return;
+  try {
+    store()!.setItem(SAVED_FIRMS_OWNER_KEY, 'guest');
+  } catch {
+    // Guest research stays readable even if the owner label cannot be stored.
+  }
+}
+
+export function clearGuestOwnerLabels(): void {
+  const local = store();
+  if (!local) return;
+  try {
+    local.removeItem(SAVED_FIRMS_OWNER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function readGuestSavedFirms(): SavedFirm[] {
+  if (identityWritesHeld()) return readPendingSavedFirms() ?? [];
+  const local = store();
+  if (!local) return [];
+  try {
+    return parseSavedFirms(local.getItem(SAVED_FIRMS_GUEST_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export function readAccountSavedFirms(accountId: string): SavedFirm[] {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return [];
+  try {
+    return parseSavedFirms(local.getItem(accountSavedFirmsKey(accountId)));
+  } catch {
+    return [];
+  }
+}
+
+export function writeGuestSavedFirms(rows: SavedFirm[]): boolean {
+  const local = store();
+  if (!local) return false;
+  if (identityWritesHeld()) return false;
+  try {
+    local.setItem(SAVED_FIRMS_GUEST_KEY, JSON.stringify(rows.slice(0, SAVED_MAX)));
+    stampGuestOwner();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readAccountUpdatedAt(accountId: string): string {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return '';
+  try {
+    return local.getItem(accountUpdatedAtKey(accountId)) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeAccountUpdatedAt(accountId: string, updatedAt: string): boolean {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId) || !updatedAt) return false;
+  try {
+    local.setItem(accountUpdatedAtKey(accountId), updatedAt);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeAccountSavedFirms(accountId: string, rows: SavedFirm[]): boolean {
+  const local = store();
+  if (!local || !isOpaqueAccountId(accountId)) return false;
+  try {
+    local.setItem(accountSavedFirmsKey(accountId), JSON.stringify(rows.slice(0, SAVED_MAX)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readGuestState(): MyInvestorState {
+  const held = identityWritesHeld();
+  return {
+    version: 1,
+    savedFirms: held ? [] : parseSavedFirms(store()?.getItem(SAVED_FIRMS_GUEST_KEY) ?? null),
+    owner: held ? undefined : readGuestOwner(),
+    updatedAt: '',
+  };
+}
+
+/** Claim reads the persisted guest keys, even while a pending overlay is held. */
+export function readPersistedGuestState(): MyInvestorState {
+  return {
+    version: 1,
+    savedFirms: parseSavedFirms(store()?.getItem(SAVED_FIRMS_GUEST_KEY) ?? null),
+    owner: readGuestOwner(),
+    updatedAt: '',
+  };
+}
+
+export function readAccountState(accountId: string): MyInvestorState {
+  return {
+    version: 1,
+    savedFirms: readAccountSavedFirms(accountId),
+    owner: accountId,
+    updatedAt: readAccountUpdatedAt(accountId),
+  };
+}
+
+export function writeAccountState(accountId: string, state: MyInvestorState): boolean {
+  const firmsOk = writeAccountSavedFirms(accountId, state.savedFirms);
+  const stampOk = state.updatedAt ? writeAccountUpdatedAt(accountId, state.updatedAt) : true;
+  return firmsOk && stampOk;
+}
+
+export function removeGuestResearch(): void {
+  const local = store();
+  if (!local) return;
+  try {
+    local.removeItem(SAVED_FIRMS_GUEST_KEY);
+    clearGuestOwnerLabels();
+  } catch {
+    // The account copy is already recorded. A later claim can remove the guest key.
+  }
+}
+
+export function isGuestStateEmpty(state: MyInvestorState): boolean {
+  return state.savedFirms.length === 0;
+}
+
+export { isBrowser };
