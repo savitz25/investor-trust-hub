@@ -16,6 +16,25 @@ function hostRedirects() {
     }));
 }
 
+function securityHeaders() {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  let supabaseOrigin = '';
+  if (supabaseUrl) {
+    try {
+      supabaseOrigin = new URL(supabaseUrl).origin;
+    } catch {
+      supabaseOrigin = '';
+    }
+  }
+  return SECURITY_HEADERS.map((header) => {
+    if (header.key !== 'Content-Security-Policy' || !supabaseOrigin) return header;
+    return {
+      ...header,
+      value: header.value.replace("connect-src 'self'", `connect-src 'self' ${supabaseOrigin}`),
+    };
+  });
+}
+
 const nextConfig: NextConfig = {
   // VERCEL_ENV is a system variable. Copy it so the browser can set the
   // analytics `environment` super property without a dashboard env change.
@@ -33,7 +52,7 @@ const nextConfig: NextConfig = {
     return [
       {
         source: '/:path*',
-        headers: SECURITY_HEADERS,
+        headers: securityHeaders(),
       },
     ];
   },

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Inter, Source_Serif_4 } from 'next/font/google';
 import { PosthogRoot } from '@/components/analytics/posthog-root';
+import { MyInvestorProvider } from '@/components/my-investor/my-investor-provider';
 import { SiteFooter } from '@/components/site-footer';
 import { SiteHeader } from '@/components/site-header';
 import { BRAND, isHostLaunchIndexable } from '@ith/config';
@@ -81,6 +82,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         data-network-standard={ASK_NETWORK_CONTRACT_VERSION}
         data-th-chassis={TH_CHASSIS_VERSION}
       >
+        <MyInvestorProvider>
         <PosthogRoot />
         <script
           type="application/ld+json"
@@ -106,6 +108,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
           {children}
         </main>
         <SiteFooter />
+        </MyInvestorProvider>
       </body>
     </html>
   );
