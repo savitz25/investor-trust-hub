@@ -149,7 +149,6 @@ export const NOINDEX_ROUTE_PREFIXES = [
   '/company/',
   '/compare',
   '/my-investor-trust-hub',
-  '/my-investor-trust-hub/',
   '/internal/',
 ] as const;
 
