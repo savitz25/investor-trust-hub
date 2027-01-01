@@ -23,6 +23,15 @@ export function profileRemoveNote(input: {
   return signedInAndSynced(input) ? ACCOUNT_REMOVE_NOTE : DEVICE_REMOVE_NOTE;
 }
 
+export function syncStatusAfterPush(input: {
+  result: 'ok' | 'skipped' | 'unauthorized' | 'error';
+  setupMissing?: boolean;
+}): 'synced' | 'local_only' | 'error' {
+  if (input.result === 'ok') return 'synced';
+  if (input.setupMissing || input.result === 'skipped') return 'local_only';
+  return 'error';
+}
+
 /** Missing-table copy is shown only when that is the actual sync state. */
 export function workspaceSyncStatusCopy(info: {
   syncStatus: string;

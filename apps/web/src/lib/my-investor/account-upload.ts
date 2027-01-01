@@ -73,13 +73,32 @@ export function authSessionRejected(
   return cloudAuthRejected(error);
 }
 
-/** Token expiry, refresh failure, or a rejected user lookup ends the session. */
-export function authSessionEnded(
-  error: { message?: string; code?: string; status?: number } | null | undefined,
+/** Anonymous visitors have no session. That is not a signed-out recovery. */
+export function authSessionMissing(
+  error: { message?: string; code?: string; name?: string; status?: number } | null | undefined,
 ): boolean {
   if (!error) return false;
+  if (error.name === 'AuthSessionMissingError') return true;
+  if (error.code === 'session_missing' || error.code === 'AuthSessionMissingError') return true;
+  return /auth session missing/i.test(error.message || '');
+}
+
+/** Token expiry or refresh failure ends a session that previously existed. */
+export function authSessionEnded(
+  error: { message?: string; code?: string; name?: string; status?: number } | null | undefined,
+): boolean {
+  if (!error || authSessionMissing(error)) return false;
   if (authSessionRejected(error)) return true;
-  return /refresh|expired|session|token/i.test(error.message || '');
+  return /refresh|expired|invalid.*token|token.*expired/i.test(error.message || '');
+}
+
+export function shouldShowSessionEndedNotice(input: {
+  hadAuthenticatedSession: boolean;
+  sessionEndedCookie: boolean;
+  deliberateSignOut: boolean;
+}): boolean {
+  if (input.deliberateSignOut) return false;
+  return input.hadAuthenticatedSession || input.sessionEndedCookie;
 }
 
 /** Unlabelled device research is never uploaded. Guest research is claimed locally first. */

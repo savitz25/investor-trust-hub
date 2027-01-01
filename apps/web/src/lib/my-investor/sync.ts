@@ -52,15 +52,25 @@ export type SyncPullResult =
 export type SyncPushResult = 'ok' | 'skipped' | 'unauthorized' | 'error';
 
 type AuthRejectedHandler = (userId: string) => void;
+type SyncResultHandler = (result: SyncPushResult) => void;
 
 let authRejectedHandler: AuthRejectedHandler | null = null;
+let syncResultHandler: SyncResultHandler | null = null;
 
 export function registerMyInvestorAuthRejected(handler: AuthRejectedHandler | null): void {
   authRejectedHandler = handler;
 }
 
+export function registerMyInvestorSyncResult(handler: SyncResultHandler | null): void {
+  syncResultHandler = handler;
+}
+
 function notifyAuthRejected(userId: string): void {
   authRejectedHandler?.(userId);
+}
+
+function notifySyncResult(result: SyncPushResult): void {
+  syncResultHandler?.(result);
 }
 
 function asWorkspacePayload(raw: unknown): MyInvestorState | null {
@@ -264,6 +274,8 @@ export function scheduleMyInvestorCloudPush(userId: string, state: MyInvestorSta
   pushTimer = setTimeout(() => {
     pushTimer = null;
     if (cloudPushesBlocked() || !syncFlightStillApplies(expectedUserId, epoch)) return;
-    void pushMyInvestorWorkspace(expectedUserId, state, epoch);
+    void pushMyInvestorWorkspace(expectedUserId, state, epoch).then((result) => {
+      notifySyncResult(result);
+    });
   }, 800);
 }

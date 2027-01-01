@@ -10,7 +10,12 @@ import {
   investorAuthLinkFailedMessage,
   stripInvestorAuthParams,
 } from '@/lib/my-investor/auth-error';
-import { cloudAuthRejected } from '@/lib/my-investor/account-upload';
+import {
+  authSessionEnded,
+  authSessionMissing,
+  cloudAuthRejected,
+  shouldShowSessionEndedNotice,
+} from '@/lib/my-investor/account-upload';
 import { handleInvestorAuthIdentity } from '@/lib/my-investor/account-tab';
 import { accountSavedFirmsKey } from '@/lib/my-investor/device-partition';
 import { markIdentityCheckFinished } from '@/lib/my-investor/plan-owner';
@@ -20,6 +25,7 @@ import {
   DEVICE_SAVE_NOTE,
   WORKSPACE_TABLE_MISSING_COPY,
   profileSaveNote,
+  syncStatusAfterPush,
   workspaceSyncStatusCopy,
 } from '@/lib/my-investor/save-copy';
 import {
@@ -43,6 +49,7 @@ import {
   pullMyInvestorWorkspace,
   pushMyInvestorWorkspace,
   registerMyInvestorAuthRejected,
+  registerMyInvestorSyncResult,
   resetMyInvestorCloudPushGate,
 } from '@/lib/my-investor/sync';
 import { SAVED_FIRMS_GUEST_KEY, SAVED_FIRMS_OWNER_KEY } from '@/lib/my-investor/types';
@@ -105,6 +112,7 @@ function reset() {
   pullState.error = null;
   pushState.error = null;
   registerMyInvestorAuthRejected(null);
+  registerMyInvestorSyncResult(null);
 }
 
 beforeEach(reset);
@@ -328,5 +336,100 @@ describe('JQA 007 signed-in save copy and invitation-only removal', () => {
     expect(hits).toEqual([]);
     expect(source('components/my-investor/save-firm-button.tsx')).toContain('profileSaveNote');
     expect(source('components/my-investor/guest-investor-hq.tsx')).toContain('profileSaveNote');
+  });
+});
+
+describe('JQA 011 anonymous visitors are not told they were signed out', () => {
+  it('treats Auth session missing as a normal anonymous visit', () => {
+    expect(authSessionMissing({ name: 'AuthSessionMissingError', message: 'Auth session missing!' })).toBe(
+      true,
+    );
+    expect(authSessionEnded({ name: 'AuthSessionMissingError', message: 'Auth session missing!' })).toBe(
+      false,
+    );
+    expect(authSessionEnded({ message: 'Auth session missing!' })).toBe(false);
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: false,
+        sessionEndedCookie: false,
+        deliberateSignOut: false,
+      }),
+    ).toBe(false);
+    expect(investorSessionNoticeMessage(null)).toBeNull();
+  });
+
+  it('shows the signed-out notice only after a previous session ends', () => {
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: true,
+        sessionEndedCookie: false,
+        deliberateSignOut: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: false,
+        sessionEndedCookie: true,
+        deliberateSignOut: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: true,
+        sessionEndedCookie: false,
+        deliberateSignOut: true,
+      }),
+    ).toBe(false);
+    const middleware = source('lib/supabase/middleware.ts');
+    expect(middleware).toContain('hasSupabaseAuthCookies');
+    expect(middleware).toContain("if (!isSupabaseConfigured() || !hasSupabaseAuthCookies(request))");
+    expect(middleware.indexOf('hasSupabaseAuthCookies(request)')).toBeLessThan(
+      middleware.indexOf('ith-session-ended'),
+    );
+  });
+});
+
+describe('JQA 012 password sign-in after an anonymous load', () => {
+  it('verifies the new session, imports guest research, and clears the signed-out notice', () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    holdGuestClaimUntilVerified();
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+
+    allowGuestClaimAfterVerification();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    expect(listSavedFirms().map((row) => row.slug)).toContain(FIRM_B.slug);
+    expect(localStorage.getItem(accountSavedFirmsKey(ACCOUNT_A)) ?? '').toContain(FIRM_B.slug);
+
+    const provider = source('components/my-investor/my-investor-provider.tsx');
+    expect(provider).toContain('verifyAndApplySignedIn');
+    expect(provider).toContain("event === 'SIGNED_IN'");
+    expect(provider).toContain("event === 'TOKEN_REFRESHED'");
+    expect(provider).toContain("prev === 'session_revoked' ? null : prev");
+    expect(provider).toContain('allowGuestClaimAfterVerification');
+  });
+});
+
+describe('JQA 010 missing workspace table stays device-only until a write succeeds', () => {
+  it('does not report synced or account-save copy before the cloud write confirms', async () => {
+    expect(syncStatusAfterPush({ result: 'error', setupMissing: true })).toBe('local_only');
+    expect(syncStatusAfterPush({ result: 'skipped', setupMissing: true })).toBe('local_only');
+    expect(syncStatusAfterPush({ result: 'ok', setupMissing: true })).toBe('synced');
+    expect(profileSaveNote({ signedIn: true, syncStatus: 'local_only' })).toBe(DEVICE_SAVE_NOTE);
+    expect(profileSaveNote({ signedIn: true, syncStatus: 'syncing' })).toBe(DEVICE_SAVE_NOTE);
+    expect(workspaceSyncStatusCopy({ syncStatus: 'local_only', setupMissing: true })).not.toContain(
+      'synced',
+    );
+
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    saveFirm(FIRM_A);
+    pushState.error = 'upsert_failed';
+    expect(await pushMyInvestorWorkspace(ACCOUNT_A)).toBe('error');
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_A.slug]);
+
+    const provider = source('components/my-investor/my-investor-provider.tsx');
+    expect(provider).toContain('registerMyInvestorSyncResult');
+    expect(provider).toContain('syncStatusAfterPush');
+    expect(provider).not.toMatch(/syncStatus: prev\.syncStatus === 'error' \? 'error' : 'synced'/);
   });
 });

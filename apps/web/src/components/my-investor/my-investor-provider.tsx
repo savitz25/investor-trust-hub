@@ -16,8 +16,10 @@ import { isSupabaseConfigured, missingPublicSupabaseEnvNames } from '@/lib/supab
 import {
   accountFlightApplies,
   authSessionEnded,
+  authSessionMissing,
   authSessionRejected,
   captureAccountFlight,
+  shouldShowSessionEndedNotice,
 } from '@/lib/my-investor/account-upload';
 import { ACCOUNT_PLAN_RELEASE_COOKIE } from '@/lib/my-investor/account-plan-release-cookie';
 import {
@@ -48,10 +50,12 @@ import {
   holdGuestClaimUntilVerified,
   registerMyInvestorCloudPush,
 } from '@/lib/my-investor/storage';
+import { syncStatusAfterPush } from '@/lib/my-investor/save-copy';
 import {
   cancelMyInvestorCloudPush,
   pullMyInvestorWorkspace,
   registerMyInvestorAuthRejected,
+  registerMyInvestorSyncResult,
   scheduleMyInvestorCloudPush,
   type SyncPullResult,
 } from '@/lib/my-investor/sync';
@@ -127,8 +131,15 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       setWorkspaceStorage((prev) => ({
         ...prev,
         mode: 'signed_in',
-        syncStatus: prev.syncStatus === 'error' ? 'error' : 'synced',
-        setupMissing: false,
+        syncStatus: prev.setupMissing ? 'local_only' : prev.syncStatus === 'error' ? 'error' : 'syncing',
+      }));
+    });
+    registerMyInvestorSyncResult((result) => {
+      setWorkspaceStorage((prev) => ({
+        ...prev,
+        mode: 'signed_in',
+        syncStatus: syncStatusAfterPush({ result, setupMissing: prev.setupMissing }),
+        setupMissing: result === 'ok' ? false : prev.setupMissing,
       }));
     });
     registerMyInvestorAuthRejected((userId) => {
@@ -136,6 +147,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     });
     return () => {
       registerMyInvestorCloudPush(null);
+      registerMyInvestorSyncResult(null);
       registerMyInvestorAuthRejected(null);
     };
   }, [recoverUnauthorized]);
@@ -187,45 +199,97 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    const flightAtLoad = captureAccountFlight();
-    void supabase.auth.getUser().then(async ({ data, error }: { data: { user: User | null }; error: { status?: number; message?: string; code?: string } | null }) => {
-      if (!mounted || !accountFlightApplies(flightAtLoad)) return;
-      if (authSessionRejected(error) || authSessionEnded(error)) {
+    async function verifyAndApplySignedIn() {
+      const { data, error } = await supabase.auth.getUser();
+      if (!mounted) return;
+      if (authSessionRejected(error) || (authSessionEnded(error) && hadAuthenticatedSession.current)) {
         const sessionUser = (await supabase.auth.getSession()).data.session?.user ?? null;
         await recoverUnauthorized(sessionUser?.id ?? activeAccountPartition());
         return;
       }
       const next = data.user ?? null;
-      if (next) {
-        sessionRejected.current = false;
-        sessionVerified.current = true;
-        hadAuthenticatedSession.current = true;
-        allowGuestClaimAfterVerification();
-      } else if (hadAuthenticatedSession.current || activeAccountPartition()) {
-        recoverExpiredSession(activeAccountPartition());
-        return;
-      }
+      if (!next) return;
+      sessionRejected.current = false;
+      sessionVerified.current = true;
+      hadAuthenticatedSession.current = true;
+      deliberateSignOut.current = false;
+      allowGuestClaimAfterVerification();
+      setSessionNotice((prev) => (prev === 'session_revoked' ? null : prev));
       setUser(next);
       setLoading(false);
       applyIdentity(next);
-      if (next) discardGuestClaimBackup();
+      discardGuestClaimBackup();
+    }
+
+    const flightAtLoad = captureAccountFlight();
+    void supabase.auth.getUser().then(async ({ data, error }: { data: { user: User | null }; error: { status?: number; message?: string; code?: string; name?: string } | null }) => {
+      if (!mounted || !accountFlightApplies(flightAtLoad)) return;
+      if (!authSessionMissing(error) && (authSessionRejected(error) || authSessionEnded(error))) {
+        if (
+          shouldShowSessionEndedNotice({
+            hadAuthenticatedSession: hadAuthenticatedSession.current,
+            sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+            deliberateSignOut: deliberateSignOut.current,
+          }) || Boolean(activeAccountPartition())
+        ) {
+          const sessionUser = (await supabase.auth.getSession()).data.session?.user ?? null;
+          await recoverUnauthorized(sessionUser?.id ?? activeAccountPartition());
+          return;
+        }
+      }
+      const next = data.user ?? null;
+      if (next) {
+        await verifyAndApplySignedIn();
+        return;
+      }
+      if (
+        shouldShowSessionEndedNotice({
+          hadAuthenticatedSession: hadAuthenticatedSession.current,
+          sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+          deliberateSignOut: deliberateSignOut.current,
+        })
+      ) {
+        recoverExpiredSession(activeAccountPartition());
+        return;
+      }
+      setUser(null);
+      setLoading(false);
+      applyIdentity(null);
     });
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
+      if (session?.user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION')) {
+        if (!sessionVerified.current) {
+          void verifyAndApplySignedIn();
+          return;
+        }
+      }
       if (!sessionVerified.current) {
-        if (!session?.user && (event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED')) {
-          if (!deliberateSignOut.current && (hadAuthenticatedSession.current || sessionEndedCookiePresent(document.cookie))) {
-            recoverExpiredSession(activeAccountPartition());
-          }
+        if (
+          !session?.user &&
+          (event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED') &&
+          shouldShowSessionEndedNotice({
+            hadAuthenticatedSession: hadAuthenticatedSession.current,
+            sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+            deliberateSignOut: deliberateSignOut.current,
+          })
+        ) {
+          recoverExpiredSession(activeAccountPartition());
         }
         return;
       }
       if (sessionRejected.current && session?.user) return;
       const nextUser = session?.user ?? null;
       if (!nextUser) {
-        if (!deliberateSignOut.current && hadAuthenticatedSession.current) {
+        if (
+          shouldShowSessionEndedNotice({
+            hadAuthenticatedSession: hadAuthenticatedSession.current,
+            sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+            deliberateSignOut: deliberateSignOut.current,
+          })
+        ) {
           recoverExpiredSession(activeAccountPartition());
           return;
         }
@@ -234,11 +298,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
         applyIdentity(null);
         return;
       }
-      sessionRejected.current = false;
-      hadAuthenticatedSession.current = true;
-      setUser(nextUser);
-      setLoading(false);
-      applyIdentity(nextUser);
+      void verifyAndApplySignedIn();
     });
 
     return () => {
