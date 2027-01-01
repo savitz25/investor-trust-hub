@@ -96,9 +96,14 @@ export function shouldShowSessionEndedNotice(input: {
   hadAuthenticatedSession: boolean;
   sessionEndedCookie: boolean;
   deliberateSignOut: boolean;
+  previouslyVerifiedSession?: boolean;
 }): boolean {
   if (input.deliberateSignOut) return false;
-  return input.hadAuthenticatedSession || input.sessionEndedCookie;
+  return (
+    input.hadAuthenticatedSession ||
+    input.sessionEndedCookie ||
+    Boolean(input.previouslyVerifiedSession)
+  );
 }
 
 /** Unlabelled device research is never uploaded. Guest research is claimed locally first. */

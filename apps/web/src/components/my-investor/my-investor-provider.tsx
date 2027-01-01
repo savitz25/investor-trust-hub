@@ -37,10 +37,13 @@ import {
 } from '@/lib/my-investor/plan-owner';
 import {
   clearSessionEndedCookie,
+  clearVerifiedSessionMarker,
+  markVerifiedSessionInThisBrowser,
   resetUiAfterAccountDeletion,
   resetUiAfterExpiredSession,
   resetUiAfterUnauthorizedWorkspace,
   sessionEndedCookiePresent,
+  verifiedSessionMarkerPresent,
   type InvestorSessionNotice,
 } from '@/lib/my-investor/session-recovery';
 import {
@@ -50,12 +53,13 @@ import {
   holdGuestClaimUntilVerified,
   registerMyInvestorCloudPush,
 } from '@/lib/my-investor/storage';
-import { syncStatusAfterPush } from '@/lib/my-investor/save-copy';
+import { syncStatusAfterPull, syncStatusAfterPush } from '@/lib/my-investor/save-copy';
 import {
   cancelMyInvestorCloudPush,
   pullMyInvestorWorkspace,
   registerMyInvestorAuthRejected,
   registerMyInvestorSyncResult,
+  resetMyInvestorCloudPushGate,
   scheduleMyInvestorCloudPush,
   type SyncPullResult,
 } from '@/lib/my-investor/sync';
@@ -94,6 +98,8 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
   const sessionVerified = useRef(false);
   const deliberateSignOut = useRef(false);
   const hadAuthenticatedSession = useRef(false);
+  const signInGeneration = useRef(0);
+  const sessionEndedAtLoad = useRef(false);
 
   if (typeof window !== 'undefined' && configured && !identityCheckFinished()) {
     markIdentityCheckPending();
@@ -109,8 +115,10 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
 
   const recoverUnauthorized = useCallback(
     async (accountId: string | null | undefined) => {
+      const generation = signInGeneration.current;
       const supabase = createBrowserSupabaseClient();
       await supabase?.auth.signOut();
+      if (generation !== signInGeneration.current) return;
       resetUiAfterUnauthorizedWorkspace(accountId ?? activeAccountPartition());
       dropToGuest('session_revoked');
     },
@@ -124,6 +132,13 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     },
     [dropToGuest],
   );
+
+  const sessionEndedSignal = useCallback(() => {
+    return (
+      sessionEndedAtLoad.current ||
+      (typeof document !== 'undefined' && sessionEndedCookiePresent(document.cookie))
+    );
+  }, []);
 
   useEffect(() => {
     registerMyInvestorCloudPush((userId, state) => {
@@ -164,9 +179,10 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     let mounted = true;
     markIdentityCheckPending();
     holdGuestClaimUntilVerified();
+    hadAuthenticatedSession.current = verifiedSessionMarkerPresent();
     if (sessionEndedCookiePresent(document.cookie)) {
+      sessionEndedAtLoad.current = true;
       document.cookie = clearSessionEndedCookie();
-      recoverExpiredSession(activeAccountPartition());
     }
 
     function applyIdentity(nextUser: User | null) {
@@ -187,12 +203,10 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
         }
         setWorkspaceStorage({
           mode: getMyInvestorStorageMode(),
-          syncStatus:
-            result === 'error'
-              ? 'error'
-              : result === 'skipped' || result === 'setup_missing'
-                ? 'local_only'
-                : 'synced',
+          syncStatus: syncStatusAfterPull({
+            result,
+            setupMissing: result === 'setup_missing',
+          }),
           lastPull: result,
           setupMissing: result === 'setup_missing',
         });
@@ -213,6 +227,11 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       sessionVerified.current = true;
       hadAuthenticatedSession.current = true;
       deliberateSignOut.current = false;
+      signInGeneration.current += 1;
+      sessionEndedAtLoad.current = false;
+      markVerifiedSessionInThisBrowser();
+      resetMyInvestorCloudPushGate();
+      if (typeof document !== 'undefined') document.cookie = clearSessionEndedCookie();
       allowGuestClaimAfterVerification();
       setSessionNotice((prev) => (prev === 'session_revoked' ? null : prev));
       setUser(next);
@@ -228,8 +247,9 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
         if (
           shouldShowSessionEndedNotice({
             hadAuthenticatedSession: hadAuthenticatedSession.current,
-            sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+            sessionEndedCookie: sessionEndedSignal(),
             deliberateSignOut: deliberateSignOut.current,
+            previouslyVerifiedSession: verifiedSessionMarkerPresent(),
           }) || Boolean(activeAccountPartition())
         ) {
           const sessionUser = (await supabase.auth.getSession()).data.session?.user ?? null;
@@ -245,8 +265,9 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       if (
         shouldShowSessionEndedNotice({
           hadAuthenticatedSession: hadAuthenticatedSession.current,
-          sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+          sessionEndedCookie: sessionEndedSignal(),
           deliberateSignOut: deliberateSignOut.current,
+          previouslyVerifiedSession: verifiedSessionMarkerPresent(),
         })
       ) {
         recoverExpiredSession(activeAccountPartition());
@@ -272,8 +293,9 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
           (event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED') &&
           shouldShowSessionEndedNotice({
             hadAuthenticatedSession: hadAuthenticatedSession.current,
-            sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+            sessionEndedCookie: sessionEndedSignal(),
             deliberateSignOut: deliberateSignOut.current,
+            previouslyVerifiedSession: verifiedSessionMarkerPresent(),
           })
         ) {
           recoverExpiredSession(activeAccountPartition());
@@ -286,8 +308,9 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
         if (
           shouldShowSessionEndedNotice({
             hadAuthenticatedSession: hadAuthenticatedSession.current,
-            sessionEndedCookie: sessionEndedCookiePresent(document.cookie),
+            sessionEndedCookie: sessionEndedSignal(),
             deliberateSignOut: deliberateSignOut.current,
+            previouslyVerifiedSession: verifiedSessionMarkerPresent(),
           })
         ) {
           recoverExpiredSession(activeAccountPartition());
@@ -305,7 +328,7 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [recoverExpiredSession, recoverUnauthorized]);
+  }, [recoverExpiredSession, recoverUnauthorized, sessionEndedSignal]);
 
   useEffect(() => {
     function hideReleasedPartition() {
@@ -342,6 +365,8 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
     const flight = captureAccountFlight();
     cancelMyInvestorCloudPush();
     deliberateSignOut.current = true;
+    sessionVerified.current = false;
+    clearVerifiedSessionMarker();
     const supabase = createBrowserSupabaseClient();
     await supabase?.auth.signOut();
     if (!accountFlightApplies(flight)) return;
@@ -355,6 +380,8 @@ export function MyInvestorProvider({ children }: { children: ReactNode }) {
   const completeAccountDeletion = useCallback(
     async (accountId: string) => {
       deliberateSignOut.current = true;
+      sessionVerified.current = false;
+      clearVerifiedSessionMarker();
       const supabase = createBrowserSupabaseClient();
       await supabase?.auth.signOut();
       if (isOpaqueAccountId(accountId)) {

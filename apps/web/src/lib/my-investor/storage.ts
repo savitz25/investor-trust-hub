@@ -255,16 +255,21 @@ function claimGuestWorkspace(accountId: string): boolean {
   const account = readAccountState(accountId);
   const merged = planGuestClaim(account, guest, accountId);
   if (!merged.claimed) return false;
-  const written = persistAccountBlob(accountId, {
+  const claimed = {
     ...merged.kept,
     updatedAt: merged.kept.updatedAt || nowIso(),
-  });
+  };
+  const written = persistAccountBlob(accountId, claimed);
   if (!written) return false;
   if (merged.overflowSavedFirms.length > 0) {
     pushAccountOverflow(accountId, { savedFirms: merged.overflowSavedFirms });
   }
   removeGuestResearch();
   markImportAttemptCompleted(accountId, fingerprint);
+  if (!readAccountDeleted(accountId)) allowCloudPushesAfterEdit();
+  if (cloudPushHandler && workspaceEligibleForCloud(claimed.owner, accountId) && claimed.updatedAt) {
+    cloudPushHandler(accountId, claimed);
+  }
   return true;
 }
 

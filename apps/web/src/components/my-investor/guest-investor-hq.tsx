@@ -10,8 +10,13 @@ import {
   stripInvestorAuthParams,
 } from '@/lib/my-investor/auth-error';
 import { investorSessionNoticeMessage } from '@/lib/my-investor/session-recovery';
-import { profileSaveNote, workspaceSyncStatusCopy } from '@/lib/my-investor/save-copy';
+import {
+  confirmedSaveNote,
+  profileSaveNote,
+  workspaceSyncStatusCopy,
+} from '@/lib/my-investor/save-copy';
 import { saveFirm } from '@/lib/my-investor/storage';
+import { waitForMyInvestorCloudWrite } from '@/lib/my-investor/sync';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 
 export function GuestInvestorHq() {
@@ -129,14 +134,16 @@ export function GuestInvestorHq() {
               crd: null,
               kind: 'official_firm',
             });
-            setMessage(
-              outcome.ok
-                ? profileSaveNote({
-                    signedIn: Boolean(user),
-                    syncStatus: workspaceStorage.syncStatus,
-                  })
-                : outcome.error,
-            );
+            if (!outcome.ok) {
+              setMessage(outcome.error);
+              return;
+            }
+            const signedIn = Boolean(user);
+            setMessage(profileSaveNote({ signedIn, syncStatus: 'syncing' }));
+            if (!signedIn) return;
+            void waitForMyInvestorCloudWrite().then((result) => {
+              setMessage(confirmedSaveNote({ signedIn: true, writeConfirmed: result === 'ok' }));
+            });
           }}
         >
           <label className="block text-sm" htmlFor="investor-save-slug">

@@ -32,6 +32,43 @@ export function syncStatusAfterPush(input: {
   return 'error';
 }
 
+/** Pull is synced only after the cloud copy is confirmed or a local upload succeeds. */
+export function syncStatusAfterPull(input: {
+  result:
+    | 'applied_remote'
+    | 'kept_local'
+    | 'pushed_local'
+    | 'empty'
+    | 'skipped'
+    | 'setup_missing'
+    | 'unauthorized'
+    | 'error';
+  setupMissing?: boolean;
+}): 'synced' | 'local_only' | 'error' {
+  if (input.result === 'applied_remote' || input.result === 'pushed_local' || input.result === 'empty') {
+    return 'synced';
+  }
+  if (input.result === 'kept_local') return 'synced';
+  if (input.setupMissing || input.result === 'setup_missing' || input.result === 'skipped') {
+    return 'local_only';
+  }
+  return 'error';
+}
+
+export function confirmedSaveNote(input: {
+  signedIn: boolean;
+  writeConfirmed: boolean;
+}): typeof ACCOUNT_SAVE_NOTE | typeof DEVICE_SAVE_NOTE {
+  return input.signedIn && input.writeConfirmed ? ACCOUNT_SAVE_NOTE : DEVICE_SAVE_NOTE;
+}
+
+export function confirmedRemoveNote(input: {
+  signedIn: boolean;
+  writeConfirmed: boolean;
+}): typeof ACCOUNT_REMOVE_NOTE | typeof DEVICE_REMOVE_NOTE {
+  return input.signedIn && input.writeConfirmed ? ACCOUNT_REMOVE_NOTE : DEVICE_REMOVE_NOTE;
+}
+
 /** Missing-table copy is shown only when that is the actual sync state. */
 export function workspaceSyncStatusCopy(info: {
   syncStatus: string;

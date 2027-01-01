@@ -56,6 +56,7 @@ type SyncResultHandler = (result: SyncPushResult) => void;
 
 let authRejectedHandler: AuthRejectedHandler | null = null;
 let syncResultHandler: SyncResultHandler | null = null;
+const syncResultListeners = new Set<SyncResultHandler>();
 
 export function registerMyInvestorAuthRejected(handler: AuthRejectedHandler | null): void {
   authRejectedHandler = handler;
@@ -65,12 +66,38 @@ export function registerMyInvestorSyncResult(handler: SyncResultHandler | null):
   syncResultHandler = handler;
 }
 
+export function subscribeMyInvestorSyncResult(handler: SyncResultHandler): () => void {
+  syncResultListeners.add(handler);
+  return () => {
+    syncResultListeners.delete(handler);
+  };
+}
+
 function notifyAuthRejected(userId: string): void {
   authRejectedHandler?.(userId);
 }
 
 function notifySyncResult(result: SyncPushResult): void {
   syncResultHandler?.(result);
+  for (const listener of syncResultListeners) listener(result);
+}
+
+/** Wait for the cloud write that follows a signed-in save or removal. */
+export function waitForMyInvestorCloudWrite(timeoutMs = 8000): Promise<SyncPushResult> {
+  if (!isOpaqueAccountId(getMyInvestorStorageUserId()) || cloudPushesBlocked()) {
+    return Promise.resolve('skipped');
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      stop();
+      resolve('error');
+    }, timeoutMs);
+    const stop = subscribeMyInvestorSyncResult((result) => {
+      clearTimeout(timer);
+      stop();
+      resolve(result);
+    });
+  });
 }
 
 function asWorkspacePayload(raw: unknown): MyInvestorState | null {
@@ -158,11 +185,13 @@ export async function pullMyInvestorWorkspace(userId: string): Promise<SyncPullR
       return ok ? 'applied_remote' : 'skipped';
     }
 
-    if (!isMyInvestorStateEmpty(local) && localTs && (!remotePayload || localTs > remoteTs)) {
+    if (!isMyInvestorStateEmpty(local) && (!localTs || !remotePayload || localTs > remoteTs)) {
       if (!workspaceEligibleForCloud(local.owner, expectedUserId)) return 'kept_local';
       const push = await pushMyInvestorWorkspace(expectedUserId, local, epoch);
       if (push === 'unauthorized') return 'unauthorized';
-      return push === 'ok' ? 'pushed_local' : push === 'skipped' ? 'kept_local' : 'error';
+      if (push === 'ok') return 'pushed_local';
+      if (push === 'skipped') return 'skipped';
+      return 'error';
     }
 
     if (isMyInvestorStateEmpty(local) && !remotePayload) return 'empty';

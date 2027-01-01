@@ -23,6 +23,9 @@ export const SESSION_REVOKED_EXPLANATION =
 
 export const SESSION_ENDED_COOKIE = 'ith-session-ended';
 
+/** Set after a verified sign-in in this browser. Cleared on deliberate sign-out or deletion. */
+export const VERIFIED_SESSION_KEY = 'ith-investor-verified-session';
+
 export type InvestorSessionNotice = 'account_deleted' | 'session_revoked';
 
 export function investorSessionNoticeMessage(notice: InvestorSessionNotice | null): string | null {
@@ -37,6 +40,33 @@ export function sessionEndedCookiePresent(cookieHeader: string): boolean {
 
 export function clearSessionEndedCookie(): string {
   return `${SESSION_ENDED_COOKIE}=; Path=/; Max-Age=0`;
+}
+
+export function markVerifiedSessionInThisBrowser(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(VERIFIED_SESSION_KEY, '1');
+  } catch {
+    // A later expiry can still use the session-ended cookie when the server saw it.
+  }
+}
+
+export function clearVerifiedSessionMarker(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(VERIFIED_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function verifiedSessionMarkerPresent(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return localStorage.getItem(VERIFIED_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -61,6 +91,7 @@ export function resetUiAfterAccountDeletion(accountId: string): {
 } {
   discardGuestClaimBackup();
   cancelMyInvestorCloudPush();
+  clearVerifiedSessionMarker();
   if (isOpaqueAccountId(accountId)) {
     rememberReleasedAccount(accountId);
     releaseAccountPartition(accountId);

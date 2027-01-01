@@ -21,10 +21,15 @@ import { accountSavedFirmsKey } from '@/lib/my-investor/device-partition';
 import { markIdentityCheckFinished } from '@/lib/my-investor/plan-owner';
 import { clearPendingWrites } from '@/lib/my-investor/pending-writes';
 import {
+  ACCOUNT_REMOVE_NOTE,
   ACCOUNT_SAVE_NOTE,
+  DEVICE_REMOVE_NOTE,
   DEVICE_SAVE_NOTE,
   WORKSPACE_TABLE_MISSING_COPY,
+  confirmedRemoveNote,
+  confirmedSaveNote,
   profileSaveNote,
+  syncStatusAfterPull,
   syncStatusAfterPush,
   workspaceSyncStatusCopy,
 } from '@/lib/my-investor/save-copy';
@@ -32,11 +37,15 @@ import {
   ACCOUNT_DELETED_CONFIRMATION,
   SESSION_ENDED_COOKIE,
   SESSION_REVOKED_EXPLANATION,
+  VERIFIED_SESSION_KEY,
+  clearVerifiedSessionMarker,
   investorSessionNoticeMessage,
+  markVerifiedSessionInThisBrowser,
   resetUiAfterAccountDeletion,
   resetUiAfterExpiredSession,
   resetUiAfterUnauthorizedWorkspace,
   sessionEndedCookiePresent,
+  verifiedSessionMarkerPresent,
 } from '@/lib/my-investor/session-recovery';
 import {
   allowGuestClaimAfterVerification,
@@ -46,12 +55,14 @@ import {
   setMyInvestorStorageIdentity,
 } from '@/lib/my-investor/storage';
 import {
+  myInvestorCloudPushesBlocked,
   pullMyInvestorWorkspace,
   pushMyInvestorWorkspace,
   registerMyInvestorAuthRejected,
   registerMyInvestorSyncResult,
   resetMyInvestorCloudPushGate,
 } from '@/lib/my-investor/sync';
+import { clearAccountPartition } from '@/lib/my-investor/device-partition';
 import { SAVED_FIRMS_GUEST_KEY, SAVED_FIRMS_OWNER_KEY } from '@/lib/my-investor/types';
 import { MY_TRUSTHUB_INVITE_TITLE } from '@/lib/my-investor/account-presentation';
 import { FIRM_A, FIRM_B, installAccountMemory } from './account-memory';
@@ -69,13 +80,30 @@ const pushState = {
   error: null as null | 'Sign in required' | 'upsert_failed',
 };
 
+const cloud = {
+  payload: null as null | {
+    savedFirms: Array<{ slug: string }>;
+    owner?: string;
+    updatedAt?: string;
+  },
+  clientUpdatedAt: '',
+  upserts: [] as Array<{ savedFirms?: Array<{ slug: string }>; updatedAt?: string }>,
+};
+
 vi.mock('@/lib/supabase/client', () => ({
   createBrowserSupabaseClient: () => ({
     from: () => ({
       select: () => ({
         eq: () => ({
           maybeSingle: async () => ({
-            data: null,
+            data: cloud.payload
+              ? {
+                  payload: cloud.payload,
+                  client_updated_at: cloud.clientUpdatedAt,
+                  deleted_at: null,
+                  deletion_generation: 0,
+                }
+              : null,
             error: pullState.error,
           }),
         }),
@@ -85,8 +113,14 @@ vi.mock('@/lib/supabase/client', () => ({
 }));
 
 vi.mock('@/actions/account', () => ({
-  upsertInvestorWorkspaceAction: async () => {
+  upsertInvestorWorkspaceAction: async (
+    _userId: string,
+    payload: { savedFirms?: Array<{ slug: string }>; updatedAt?: string },
+  ) => {
     if (pushState.error) return { ok: false, error: pushState.error };
+    cloud.upserts.push(payload);
+    cloud.payload = payload;
+    cloud.clientUpdatedAt = payload.updatedAt ?? '';
     return { ok: true, generation: 0 };
   },
 }));
@@ -111,6 +145,9 @@ function reset() {
   resetMyInvestorCloudPushGate();
   pullState.error = null;
   pushState.error = null;
+  cloud.payload = null;
+  cloud.clientUpdatedAt = '';
+  cloud.upserts = [];
   registerMyInvestorAuthRejected(null);
   registerMyInvestorSyncResult(null);
 }
@@ -431,5 +468,119 @@ describe('JQA 010 missing workspace table stays device-only until a write succee
     expect(provider).toContain('registerMyInvestorSyncResult');
     expect(provider).toContain('syncStatusAfterPush');
     expect(provider).not.toMatch(/syncStatus: prev\.syncStatus === 'error' \? 'error' : 'synced'/);
+  });
+});
+
+describe('JQA 013 re-sign-in after a rejected session uploads the imported firm', () => {
+  it('unblocks cloud writes, upserts the claimed guest firm, and restores it from the cloud on reload', async () => {
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    holdGuestClaimUntilVerified();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    resetUiAfterUnauthorizedWorkspace(ACCOUNT_A);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+    expect(myInvestorCloudPushesBlocked()).toBe(true);
+
+    allowGuestClaimAfterVerification();
+    resetMyInvestorCloudPushGate();
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    expect(listSavedFirms().map((row) => row.slug)).toContain(FIRM_B.slug);
+    expect(myInvestorCloudPushesBlocked()).toBe(false);
+
+    const uploaded = await pullMyInvestorWorkspace(ACCOUNT_A);
+    expect(uploaded).toBe('pushed_local');
+    expect(cloud.upserts.length).toBeGreaterThan(0);
+    expect(cloud.upserts.some((row) => row.savedFirms?.some((firm) => firm.slug === FIRM_B.slug))).toBe(
+      true,
+    );
+    expect(syncStatusAfterPull({ result: uploaded })).toBe('synced');
+    expect(syncStatusAfterPull({ result: 'skipped' })).toBe('local_only');
+
+    setMyInvestorStorageIdentity(null);
+    clearAccountPartition(localStorage, ACCOUNT_A);
+    handleInvestorAuthIdentity(ACCOUNT_A);
+    expect(listSavedFirms().map((row) => row.slug)).not.toContain(FIRM_B.slug);
+    const restored = await pullMyInvestorWorkspace(ACCOUNT_A);
+    expect(restored).toBe('applied_remote');
+    expect(listSavedFirms().map((row) => row.slug)).toContain(FIRM_B.slug);
+
+    const provider = source('components/my-investor/my-investor-provider.tsx');
+    expect(provider).toContain('resetMyInvestorCloudPushGate');
+    expect(provider).toContain('clearSessionEndedCookie');
+    expect(provider).toContain('syncStatusAfterPull');
+    expect(provider).toContain('signInGeneration');
+  });
+});
+
+describe('JQA 014 client-only expired session still explains the sign-out', () => {
+  it('shows the notice after a previously verified session and stays quiet for a first visit', () => {
+    expect(verifiedSessionMarkerPresent()).toBe(false);
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: false,
+        sessionEndedCookie: false,
+        deliberateSignOut: false,
+        previouslyVerifiedSession: verifiedSessionMarkerPresent(),
+      }),
+    ).toBe(false);
+    expect(authSessionMissing({ name: 'AuthSessionMissingError', message: 'Auth session missing!' })).toBe(
+      true,
+    );
+
+    markVerifiedSessionInThisBrowser();
+    expect(localStorage.getItem(VERIFIED_SESSION_KEY)).toBe('1');
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: false,
+        sessionEndedCookie: false,
+        deliberateSignOut: false,
+        previouslyVerifiedSession: verifiedSessionMarkerPresent(),
+      }),
+    ).toBe(true);
+
+    handleInvestorAuthIdentity(null);
+    saveFirm(FIRM_B);
+    const next = resetUiAfterExpiredSession(ACCOUNT_A);
+    expect(investorSessionNoticeMessage(next.notice)).toBe(SESSION_REVOKED_EXPLANATION);
+    expect(listSavedFirms().map((row) => row.slug)).toEqual([FIRM_B.slug]);
+
+    clearVerifiedSessionMarker();
+    expect(verifiedSessionMarkerPresent()).toBe(false);
+    expect(
+      shouldShowSessionEndedNotice({
+        hadAuthenticatedSession: false,
+        sessionEndedCookie: false,
+        deliberateSignOut: true,
+        previouslyVerifiedSession: true,
+      }),
+    ).toBe(false);
+
+    const provider = source('components/my-investor/my-investor-provider.tsx');
+    expect(provider).toContain('markVerifiedSessionInThisBrowser');
+    expect(provider).toContain('verifiedSessionMarkerPresent');
+    expect(provider).toContain('clearVerifiedSessionMarker');
+    expect(provider).toContain('sessionEndedAtLoad');
+    expect(provider).not.toMatch(
+      /sessionEndedCookiePresent\(document\.cookie\)\) \{\s*document\.cookie = clearSessionEndedCookie\(\);\s*recoverExpiredSession/,
+    );
+  });
+});
+
+describe('JQA 010 save and remove notes wait for the cloud write', () => {
+  it('keeps device copy until the write confirms and after a failed write', () => {
+    expect(profileSaveNote({ signedIn: true, syncStatus: 'synced' })).toBe(ACCOUNT_SAVE_NOTE);
+    expect(profileSaveNote({ signedIn: true, syncStatus: 'syncing' })).toBe(DEVICE_SAVE_NOTE);
+    expect(confirmedSaveNote({ signedIn: true, writeConfirmed: false })).toBe(DEVICE_SAVE_NOTE);
+    expect(confirmedSaveNote({ signedIn: true, writeConfirmed: true })).toBe(ACCOUNT_SAVE_NOTE);
+    expect(confirmedRemoveNote({ signedIn: true, writeConfirmed: false })).toBe(DEVICE_REMOVE_NOTE);
+    expect(confirmedRemoveNote({ signedIn: true, writeConfirmed: true })).toBe(ACCOUNT_REMOVE_NOTE);
+
+    const button = source('components/my-investor/save-firm-button.tsx');
+    const hq = source('components/my-investor/guest-investor-hq.tsx');
+    expect(button).toContain('waitForMyInvestorCloudWrite');
+    expect(button).toContain('confirmedSaveNote');
+    expect(button).toContain('confirmedRemoveNote');
+    expect(hq).toContain('waitForMyInvestorCloudWrite');
+    expect(hq).toContain('confirmedSaveNote');
   });
 });
